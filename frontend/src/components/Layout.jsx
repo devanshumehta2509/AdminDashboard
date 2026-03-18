@@ -62,7 +62,7 @@ export const Layout = ({ children }) => {
                             <Package className="w-8 h-8 text-primary" />
                             <div>
                                 <h1 className="font-display text-xl font-bold tracking-tight uppercase text-foreground">
-                                    MFGCRM
+                                    TIMESTIN
                                 </h1>
                                 <p className="text-xs text-muted-foreground tracking-widest uppercase">
                                     Manufacturing CRM

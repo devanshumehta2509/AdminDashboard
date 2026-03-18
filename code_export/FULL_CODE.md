@@ -1,11 +1,64 @@
-# Manufacturing CRM - Complete Code Export
+# TIMESTIN CRM - Complete Code Export
 
-## Login: admin@crm.com / admin123
+## Login Credentials
+- **Admin**: admin@crm.com / admin123 (after clicking "Initialize System")
+
+## How to Create Users
+1. Login as Admin
+2. Go to **ADMIN** page
+3. Click **"Add User"** button
+4. Fill Username, Email, Password, and select Role (User/Admin)
+5. Share the Email & Password with the user - they will use these to login
+
+## How to Deploy This App
+
+### Option 1: Keep using Emergent (Recommended)
+- Your app is already live at: https://print-coat-track.preview.emergentagent.com
+- Click "Deploy" in Emergent to get a production URL
+- Emergent handles hosting, database, and SSL automatically
+
+### Option 2: Self-Host (Docker)
+```bash
+# Clone your code and create docker-compose.yml:
+version: '3.8'
+services:
+  mongodb:
+    image: mongo:6
+    volumes:
+      - mongo_data:/data/db
+  
+  backend:
+    build: ./backend
+    environment:
+      - MONGO_URL=mongodb://mongodb:27017
+      - DB_NAME=timestin_crm
+    ports:
+      - "8001:8001"
+    depends_on:
+      - mongodb
+  
+  frontend:
+    build: ./frontend
+    environment:
+      - REACT_APP_BACKEND_URL=http://your-server:8001
+    ports:
+      - "3000:3000"
+
+volumes:
+  mongo_data:
+```
+
+### Option 3: Deploy to Cloud (Railway/Render/DigitalOcean)
+1. Push code to GitHub
+2. Connect Railway/Render to your repo
+3. Set environment variables:
+   - MONGO_URL (use MongoDB Atlas for cloud DB)
+   - REACT_APP_BACKEND_URL
 
 ## Formulas
 - **No. of Sheets** = Weight ÷ (Gauge × Size1 × Size2 ÷ 100000 × 0.785)
 - **Printing Stock** = Bodies in Job × Sheets from Raw Material
-- **Printing Stock Available** = Printing Done - Used in Production
+- **Available Printing Stock** = Printing Done - Used in Production
 - **Finished Goods Available** = Produced - Dispatched
 
 ---
@@ -1498,7 +1551,7 @@ export const Layout = ({ children }) => {
                             <Package className="w-8 h-8 text-primary" />
                             <div>
                                 <h1 className="font-display text-xl font-bold tracking-tight uppercase text-foreground">
-                                    MFGCRM
+                                    TIMESTIN
                                 </h1>
                                 <p className="text-xs text-muted-foreground tracking-widest uppercase">
                                     Manufacturing CRM
@@ -1601,9 +1654,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Badge } from '../components/ui/badge';
 import { Switch } from '../components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
-import { usersAPI, brandsAPI, sizesAPI } from '../lib/api';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
+import { usersAPI, brandsAPI, sizesAPI, authAPI } from '../lib/api';
 import { formatDate } from '../lib/utils';
-import { Plus, Trash2, Users, Tag, Ruler, Loader2, AlertCircle, Lock, Unlock } from 'lucide-react';
+import { Plus, Trash2, Users, Tag, Ruler, Loader2, AlertCircle, Lock, Unlock, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 
 const Admin = () => {
@@ -1615,13 +1669,15 @@ const Admin = () => {
     // Dialog states
     const [brandDialogOpen, setBrandDialogOpen] = useState(false);
     const [sizeDialogOpen, setSizeDialogOpen] = useState(false);
+    const [userDialogOpen, setUserDialogOpen] = useState(false);
     const [newBrand, setNewBrand] = useState('');
     const [newSize, setNewSize] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    
+    // New user form
+    const [newUser, setNewUser] = useState({ username: '', email: '', password: '', role: 'user' });
 
-    useEffect(() => {
-        fetchData();
-    }, []);
+    useEffect(() => { fetchData(); }, []);
 
     const fetchData = async () => {
         try {
@@ -1642,6 +1698,26 @@ const Admin = () => {
     };
 
     // User management
+    const handleCreateUser = async (e) => {
+        e.preventDefault();
+        if (!newUser.username || !newUser.email || !newUser.password) {
+            toast.error('Please fill all fields');
+            return;
+        }
+        setSubmitting(true);
+        try {
+            await authAPI.register(newUser);
+            toast.success(`User created! Share credentials: ${newUser.email} / ${newUser.password}`);
+            setUserDialogOpen(false);
+            setNewUser({ username: '', email: '', password: '', role: 'user' });
+            fetchData();
+        } catch (err) {
+            toast.error(err.response?.data?.detail || 'Failed to create user');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
     const handleToggleLock = async (userId, currentLock) => {
         try {
             await usersAPI.update(userId, { is_locked: !currentLock });
@@ -1653,8 +1729,7 @@ const Admin = () => {
     };
 
     const handleDeleteUser = async (userId) => {
-        if (!window.confirm('Are you sure you want to delete this user?')) return;
-        
+        if (!window.confirm('Delete this user?')) return;
         try {
             await usersAPI.delete(userId);
             toast.success('User deleted');
@@ -1667,11 +1742,7 @@ const Admin = () => {
     // Brand management
     const handleAddBrand = async (e) => {
         e.preventDefault();
-        if (!newBrand.trim()) {
-            toast.error('Please enter a brand name');
-            return;
-        }
-
+        if (!newBrand.trim()) { toast.error('Enter brand name'); return; }
         setSubmitting(true);
         try {
             await brandsAPI.create({ name: newBrand.trim().toUpperCase() });
@@ -1687,8 +1758,7 @@ const Admin = () => {
     };
 
     const handleDeleteBrand = async (brandId) => {
-        if (!window.confirm('Are you sure you want to delete this brand?')) return;
-        
+        if (!window.confirm('Delete this brand?')) return;
         try {
             await brandsAPI.delete(brandId);
             toast.success('Brand deleted');
@@ -1701,11 +1771,7 @@ const Admin = () => {
     // Size management
     const handleAddSize = async (e) => {
         e.preventDefault();
-        if (!newSize.trim()) {
-            toast.error('Please enter a size');
-            return;
-        }
-
+        if (!newSize.trim()) { toast.error('Enter size'); return; }
         setSubmitting(true);
         try {
             await sizesAPI.create({ name: newSize.trim().toUpperCase() });
@@ -1721,8 +1787,7 @@ const Admin = () => {
     };
 
     const handleDeleteSize = async (sizeId) => {
-        if (!window.confirm('Are you sure you want to delete this size?')) return;
-        
+        if (!window.confirm('Delete this size?')) return;
         try {
             await sizesAPI.delete(sizeId);
             toast.success('Size deleted');
@@ -1732,35 +1797,22 @@ const Admin = () => {
         }
     };
 
-    if (loading) {
-        return (
-            <div className="flex items-center justify-center h-64" data-testid="admin-loading">
-                <Loader2 className="w-8 h-8 animate-spin text-primary" />
-            </div>
-        );
-    }
+    if (loading) return <div className="flex items-center justify-center h-64"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>;
 
     return (
         <div className="space-y-6 animate-fade-in" data-testid="admin-page">
-            <div>
-                <p className="text-muted-foreground">
-                    Manage users, brands, and container sizes
-                </p>
-            </div>
+            <p className="text-muted-foreground">Manage users, brands, and container sizes</p>
 
             <Tabs defaultValue="users" className="space-y-6">
                 <TabsList className="bg-secondary/50 rounded-sm">
                     <TabsTrigger value="users" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground rounded-sm font-bold uppercase tracking-wider text-sm">
-                        <Users className="w-4 h-4 mr-2" />
-                        Users
+                        <Users className="w-4 h-4 mr-2" /> Users
                     </TabsTrigger>
                     <TabsTrigger value="brands" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground rounded-sm font-bold uppercase tracking-wider text-sm">
-                        <Tag className="w-4 h-4 mr-2" />
-                        Brands
+                        <Tag className="w-4 h-4 mr-2" /> Brands
                     </TabsTrigger>
                     <TabsTrigger value="sizes" className="data-[state=active]:bg-primary data-[state=active]:text-primary-foreground rounded-sm font-bold uppercase tracking-wider text-sm">
-                        <Ruler className="w-4 h-4 mr-2" />
-                        Sizes
+                        <Ruler className="w-4 h-4 mr-2" /> Sizes
                     </TabsTrigger>
                 </TabsList>
 
@@ -1768,69 +1820,78 @@ const Admin = () => {
                 <TabsContent value="users">
                     <Card className="industrial-card">
                         <CardHeader className="flex flex-row items-center justify-between">
-                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                User Management
-                            </CardTitle>
-                            <Badge variant="outline">{users.length} users</Badge>
+                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">User Management</CardTitle>
+                            <div className="flex items-center gap-2">
+                                <Badge variant="outline">{users.length} users</Badge>
+                                <Dialog open={userDialogOpen} onOpenChange={setUserDialogOpen}>
+                                    <DialogTrigger asChild>
+                                        <Button size="sm" className="font-bold uppercase tracking-wider rounded-sm" data-testid="add-user-btn">
+                                            <UserPlus className="w-4 h-4 mr-1" /> Add User
+                                        </Button>
+                                    </DialogTrigger>
+                                    <DialogContent className="bg-card border-border rounded-sm max-w-md">
+                                        <DialogHeader>
+                                            <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">Create New User</DialogTitle>
+                                        </DialogHeader>
+                                        <form onSubmit={handleCreateUser} className="space-y-4 mt-4">
+                                            <div className="space-y-2">
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Username *</Label>
+                                                <Input value={newUser.username} onChange={(e) => setNewUser({...newUser, username: e.target.value})} placeholder="John Doe" className="bg-background border-input rounded-sm" data-testid="new-user-name" />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Email *</Label>
+                                                <Input type="email" value={newUser.email} onChange={(e) => setNewUser({...newUser, email: e.target.value})} placeholder="user@company.com" className="bg-background border-input rounded-sm" data-testid="new-user-email" />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Password *</Label>
+                                                <Input type="text" value={newUser.password} onChange={(e) => setNewUser({...newUser, password: e.target.value})} placeholder="Create password" className="bg-background border-input rounded-sm font-mono" data-testid="new-user-password" />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Role</Label>
+                                                <Select value={newUser.role} onValueChange={(v) => setNewUser({...newUser, role: v})}>
+                                                    <SelectTrigger className="bg-background border-input rounded-sm">
+                                                        <SelectValue />
+                                                    </SelectTrigger>
+                                                    <SelectContent className="bg-card border-border rounded-sm">
+                                                        <SelectItem value="user">User</SelectItem>
+                                                        <SelectItem value="admin">Admin</SelectItem>
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                            <div className="p-3 bg-primary/10 rounded-sm border border-primary/20 text-sm">
+                                                <p className="font-bold text-primary">Share these credentials with the user:</p>
+                                                <p className="font-mono mt-1">Email: {newUser.email || '...'}</p>
+                                                <p className="font-mono">Password: {newUser.password || '...'}</p>
+                                            </div>
+                                            <Button type="submit" className="w-full font-bold uppercase tracking-wider rounded-sm" disabled={submitting}>
+                                                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Create User'}
+                                            </Button>
+                                        </form>
+                                    </DialogContent>
+                                </Dialog>
+                            </div>
                         </CardHeader>
                         <CardContent className="p-0">
                             {users.length === 0 ? (
-                                <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
-                                    <AlertCircle className="w-8 h-8 mb-2" />
-                                    <p>No users found</p>
-                                </div>
+                                <div className="flex flex-col items-center justify-center h-48 text-muted-foreground"><AlertCircle className="w-8 h-8 mb-2" /><p>No users</p></div>
                             ) : (
                                 <div className="overflow-x-auto">
                                     <table className="data-table" data-testid="users-table">
-                                        <thead>
-                                            <tr>
-                                                <th>Username</th>
-                                                <th>Email</th>
-                                                <th>Role</th>
-                                                <th>Created</th>
-                                                <th>Locked</th>
-                                                <th></th>
-                                            </tr>
-                                        </thead>
+                                        <thead><tr><th>Username</th><th>Email</th><th>Role</th><th>Created</th><th>Locked</th><th></th></tr></thead>
                                         <tbody>
                                             {users.map((user) => (
-                                                <tr key={user.id} data-testid={`user-row-${user.id}`}>
+                                                <tr key={user.id}>
                                                     <td className="font-medium">{user.username}</td>
                                                     <td className="font-mono text-muted-foreground">{user.email}</td>
-                                                    <td>
-                                                        <Badge 
-                                                            variant={user.role === 'admin' ? 'default' : 'secondary'}
-                                                            className="uppercase"
-                                                        >
-                                                            {user.role}
-                                                        </Badge>
-                                                    </td>
+                                                    <td><Badge variant={user.role === 'admin' ? 'default' : 'secondary'} className="uppercase">{user.role}</Badge></td>
                                                     <td>{formatDate(user.created_at)}</td>
                                                     <td>
                                                         <div className="flex items-center gap-2">
-                                                            {user.is_locked ? (
-                                                                <Lock className="w-4 h-4 text-destructive" />
-                                                            ) : (
-                                                                <Unlock className="w-4 h-4 text-success" />
-                                                            )}
-                                                            <Switch
-                                                                checked={user.is_locked}
-                                                                onCheckedChange={() => handleToggleLock(user.id, user.is_locked)}
-                                                                data-testid={`lock-user-${user.id}`}
-                                                            />
+                                                            {user.is_locked ? <Lock className="w-4 h-4 text-destructive" /> : <Unlock className="w-4 h-4 text-success" />}
+                                                            <Switch checked={user.is_locked} onCheckedChange={() => handleToggleLock(user.id, user.is_locked)} />
                                                         </div>
                                                     </td>
-                                                    <td>
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            onClick={() => handleDeleteUser(user.id)}
-                                                            className="text-muted-foreground hover:text-destructive"
-                                                            data-testid={`delete-user-${user.id}`}
-                                                        >
-                                                            <Trash2 className="w-4 h-4" />
-                                                        </Button>
-                                                    </td>
+                                                    <td><Button variant="ghost" size="icon" onClick={() => handleDeleteUser(user.id)} className="text-muted-foreground hover:text-destructive"><Trash2 className="w-4 h-4" /></Button></td>
                                                 </tr>
                                             ))}
                                         </tbody>
@@ -1845,43 +1906,21 @@ const Admin = () => {
                 <TabsContent value="brands">
                     <Card className="industrial-card">
                         <CardHeader className="flex flex-row items-center justify-between">
-                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                Brand Management
-                            </CardTitle>
+                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">Brand Management</CardTitle>
                             <div className="flex items-center gap-2">
                                 <Badge variant="outline">{brands.length} brands</Badge>
                                 <Dialog open={brandDialogOpen} onOpenChange={setBrandDialogOpen}>
                                     <DialogTrigger asChild>
-                                        <Button size="sm" className="font-bold uppercase tracking-wider rounded-sm" data-testid="add-brand-btn">
-                                            <Plus className="w-4 h-4 mr-1" />
-                                            Add
-                                        </Button>
+                                        <Button size="sm" className="font-bold uppercase tracking-wider rounded-sm"><Plus className="w-4 h-4 mr-1" /> Add</Button>
                                     </DialogTrigger>
                                     <DialogContent className="bg-card border-border rounded-sm max-w-sm">
-                                        <DialogHeader>
-                                            <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                                Add Brand
-                                            </DialogTitle>
-                                        </DialogHeader>
+                                        <DialogHeader><DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">Add Brand</DialogTitle></DialogHeader>
                                         <form onSubmit={handleAddBrand} className="space-y-4 mt-4">
                                             <div className="space-y-2">
-                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                                    Brand Name
-                                                </Label>
-                                                <Input
-                                                    value={newBrand}
-                                                    onChange={(e) => setNewBrand(e.target.value)}
-                                                    placeholder="e.g., SYNCOAT PREMIUM"
-                                                    className="bg-background border-input rounded-sm"
-                                                    data-testid="new-brand-input"
-                                                />
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Brand Name</Label>
+                                                <Input value={newBrand} onChange={(e) => setNewBrand(e.target.value)} placeholder="e.g., SYNCOAT PREMIUM" className="bg-background border-input rounded-sm" />
                                             </div>
-                                            <Button 
-                                                type="submit" 
-                                                className="w-full font-bold uppercase tracking-wider rounded-sm"
-                                                disabled={submitting}
-                                                data-testid="submit-brand"
-                                            >
+                                            <Button type="submit" className="w-full font-bold uppercase tracking-wider rounded-sm" disabled={submitting}>
                                                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Add Brand'}
                                             </Button>
                                         </form>
@@ -1890,21 +1929,11 @@ const Admin = () => {
                             </div>
                         </CardHeader>
                         <CardContent>
-                            <div className="flex flex-wrap gap-2 max-h-96 overflow-y-auto" data-testid="brands-list">
+                            <div className="flex flex-wrap gap-2 max-h-96 overflow-y-auto">
                                 {brands.map((brand) => (
-                                    <Badge 
-                                        key={brand.id} 
-                                        variant="secondary"
-                                        className="px-3 py-2 text-sm flex items-center gap-2"
-                                    >
+                                    <Badge key={brand.id} variant="secondary" className="px-3 py-2 text-sm flex items-center gap-2">
                                         {brand.name}
-                                        <button
-                                            onClick={() => handleDeleteBrand(brand.id)}
-                                            className="hover:text-destructive transition-colors"
-                                            data-testid={`delete-brand-${brand.id}`}
-                                        >
-                                            <Trash2 className="w-3 h-3" />
-                                        </button>
+                                        <button onClick={() => handleDeleteBrand(brand.id)} className="hover:text-destructive"><Trash2 className="w-3 h-3" /></button>
                                     </Badge>
                                 ))}
                             </div>
@@ -1916,43 +1945,21 @@ const Admin = () => {
                 <TabsContent value="sizes">
                     <Card className="industrial-card">
                         <CardHeader className="flex flex-row items-center justify-between">
-                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                Size Management
-                            </CardTitle>
+                            <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">Size Management</CardTitle>
                             <div className="flex items-center gap-2">
                                 <Badge variant="outline">{sizes.length} sizes</Badge>
                                 <Dialog open={sizeDialogOpen} onOpenChange={setSizeDialogOpen}>
                                     <DialogTrigger asChild>
-                                        <Button size="sm" className="font-bold uppercase tracking-wider rounded-sm" data-testid="add-size-btn">
-                                            <Plus className="w-4 h-4 mr-1" />
-                                            Add
-                                        </Button>
+                                        <Button size="sm" className="font-bold uppercase tracking-wider rounded-sm"><Plus className="w-4 h-4 mr-1" /> Add</Button>
                                     </DialogTrigger>
                                     <DialogContent className="bg-card border-border rounded-sm max-w-sm">
-                                        <DialogHeader>
-                                            <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                                Add Size
-                                            </DialogTitle>
-                                        </DialogHeader>
+                                        <DialogHeader><DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">Add Size</DialogTitle></DialogHeader>
                                         <form onSubmit={handleAddSize} className="space-y-4 mt-4">
                                             <div className="space-y-2">
-                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                                    Size Name
-                                                </Label>
-                                                <Input
-                                                    value={newSize}
-                                                    onChange={(e) => setNewSize(e.target.value)}
-                                                    placeholder="e.g., 2LTR"
-                                                    className="bg-background border-input rounded-sm"
-                                                    data-testid="new-size-input"
-                                                />
+                                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Size Name</Label>
+                                                <Input value={newSize} onChange={(e) => setNewSize(e.target.value)} placeholder="e.g., 2LTR" className="bg-background border-input rounded-sm" />
                                             </div>
-                                            <Button 
-                                                type="submit" 
-                                                className="w-full font-bold uppercase tracking-wider rounded-sm"
-                                                disabled={submitting}
-                                                data-testid="submit-size"
-                                            >
+                                            <Button type="submit" className="w-full font-bold uppercase tracking-wider rounded-sm" disabled={submitting}>
                                                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Add Size'}
                                             </Button>
                                         </form>
@@ -1961,21 +1968,11 @@ const Admin = () => {
                             </div>
                         </CardHeader>
                         <CardContent>
-                            <div className="flex flex-wrap gap-2" data-testid="sizes-list">
+                            <div className="flex flex-wrap gap-2">
                                 {sizes.map((size) => (
-                                    <Badge 
-                                        key={size.id} 
-                                        variant="outline"
-                                        className="px-4 py-2 text-sm flex items-center gap-2 border-primary/30"
-                                    >
+                                    <Badge key={size.id} variant="outline" className="px-4 py-2 text-sm flex items-center gap-2 border-primary/30">
                                         {size.name}
-                                        <button
-                                            onClick={() => handleDeleteSize(size.id)}
-                                            className="hover:text-destructive transition-colors"
-                                            data-testid={`delete-size-${size.id}`}
-                                        >
-                                            <Trash2 className="w-3 h-3" />
-                                        </button>
+                                        <button onClick={() => handleDeleteSize(size.id)} className="hover:text-destructive"><Trash2 className="w-3 h-3" /></button>
                                     </Badge>
                                 ))}
                             </div>
@@ -1995,9 +1992,13 @@ export default Admin;
 ```javascript
 import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
+import { Button } from '../components/ui/button';
 import { dashboardAPI } from '../lib/api';
 import { formatNumber } from '../lib/utils';
-import { Package, Printer, Factory, Truck, ShoppingCart, Loader2, AlertCircle, Layers } from 'lucide-react';
+import { Package, Printer, Factory, Truck, ShoppingCart, Loader2, AlertCircle, Layers, Download } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { saveAs } from 'file-saver';
+import { toast } from 'sonner';
 
 const StatCard = ({ title, value, subtitle, icon: Icon, color = 'primary' }) => (
     <Card className="industrial-card">
@@ -2016,12 +2017,17 @@ const StatCard = ({ title, value, subtitle, icon: Icon, color = 'primary' }) => 
     </Card>
 );
 
-const StockTable = ({ title, icon: Icon, columns, data, emptyMessage }) => (
+const StockTable = ({ title, icon: Icon, columns, data, emptyMessage, onExport }) => (
     <Card className="industrial-card">
-        <CardHeader className="pb-3">
+        <CardHeader className="pb-3 flex flex-row items-center justify-between">
             <CardTitle className="font-display text-lg font-bold tracking-tight uppercase flex items-center gap-2">
                 <Icon className="w-5 h-5 text-primary" /> {title}
             </CardTitle>
+            {data.length > 0 && (
+                <Button variant="outline" size="sm" onClick={onExport} className="rounded-sm">
+                    <Download className="w-4 h-4 mr-1" /> Excel
+                </Button>
+            )}
         </CardHeader>
         <CardContent className="p-0">
             {data.length === 0 ? (
@@ -2031,9 +2037,7 @@ const StockTable = ({ title, icon: Icon, columns, data, emptyMessage }) => (
             ) : (
                 <div className="overflow-x-auto">
                     <table className="data-table">
-                        <thead>
-                            <tr>{columns.map((col, i) => <th key={i}>{col.header}</th>)}</tr>
-                        </thead>
+                        <thead><tr>{columns.map((col, i) => <th key={i}>{col.header}</th>)}</tr></thead>
                         <tbody>
                             {data.map((row, idx) => (
                                 <tr key={idx}>
@@ -2060,9 +2064,7 @@ const Dashboard = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
-    useEffect(() => {
-        fetchDashboardData();
-    }, []);
+    useEffect(() => { fetchDashboardData(); }, []);
 
     const fetchDashboardData = async () => {
         try {
@@ -2084,13 +2086,56 @@ const Dashboard = () => {
         }
     };
 
-    if (loading) {
-        return <div className="flex items-center justify-center h-64"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>;
-    }
+    const exportToExcel = (data, columns, filename) => {
+        const exportData = data.map(row => {
+            const obj = {};
+            columns.forEach(col => {
+                obj[col.header] = row[col.key];
+            });
+            return obj;
+        });
+        
+        const ws = XLSX.utils.json_to_sheet(exportData);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Stock');
+        const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        const blob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        saveAs(blob, `${filename}_${new Date().toISOString().split('T')[0]}.xlsx`);
+        toast.success(`Exported to ${filename}.xlsx`);
+    };
 
-    if (error) {
-        return <div className="flex items-center justify-center h-64 text-destructive"><AlertCircle className="w-6 h-6 mr-2" />{error}</div>;
-    }
+    const exportAllToExcel = () => {
+        const wb = XLSX.utils.book_new();
+        
+        // Purchase Stock
+        const purchaseData = purchaseStock.map(r => ({
+            'Size': r.size, 'Gauge': r.gauge, 'Total Sheets': r.total_sheets,
+            'Used': r.sheets_used, 'Available': r.sheets_available, 'Weight (kg)': r.total_weight
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purchaseData), 'Raw Material Stock');
+        
+        // Printing Stock
+        const printingData = printingStock.filter(s => s.printing_done > 0).map(r => ({
+            'Size': r.size_name, 'Brand': r.brand_name, 'Printing Done': r.printing_done,
+            'Used in Production': r.used_in_production, 'Available': r.available
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(printingData), 'Printing Stock');
+        
+        // Finished Goods
+        const finishedData = finishedGoods.filter(s => s.produced > 0).map(r => ({
+            'Size': r.size_name, 'Brand': r.brand_name, 'Produced': r.produced,
+            'Dispatched': r.dispatched, 'Available': r.available
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(finishedData), 'Finished Goods Stock');
+        
+        const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        const blob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        saveAs(blob, `TIMESTIN_All_Stock_${new Date().toISOString().split('T')[0]}.xlsx`);
+        toast.success('Exported all stock reports to Excel');
+    };
+
+    if (loading) return <div className="flex items-center justify-center h-64"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>;
+    if (error) return <div className="flex items-center justify-center h-64 text-destructive"><AlertCircle className="w-6 h-6 mr-2" />{error}</div>;
 
     const purchaseColumns = [
         { header: 'Size', key: 'size', className: 'font-medium' },
@@ -2119,36 +2164,20 @@ const Dashboard = () => {
 
     return (
         <div className="space-y-6 animate-fade-in" data-testid="dashboard-page">
+            {/* Header with Export All */}
+            <div className="flex justify-between items-center">
+                <div></div>
+                <Button onClick={exportAllToExcel} className="font-bold uppercase tracking-wider rounded-sm">
+                    <Download className="w-4 h-4 mr-2" /> Export All to Excel
+                </Button>
+            </div>
+
             {/* Stats Cards */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard
-                    title="Printing Stock"
-                    value={formatNumber(stats?.printing_coating?.printing_stock_available || 0)}
-                    subtitle={`${formatNumber(stats?.printing_coating?.total_printing_stock || 0)} total`}
-                    icon={Printer}
-                    color="primary"
-                />
-                <StatCard
-                    title="Finished Goods"
-                    value={formatNumber(stats?.finished_goods?.available_stock || 0)}
-                    subtitle={`${formatNumber(stats?.finished_goods?.total_produced || 0)} produced`}
-                    icon={Package}
-                    color="success"
-                />
-                <StatCard
-                    title="Pending Orders"
-                    value={formatNumber(stats?.dispatch?.pending_orders || 0)}
-                    subtitle={`${formatNumber(stats?.dispatch?.total_dispatched || 0)} dispatched`}
-                    icon={Truck}
-                    color="warning"
-                />
-                <StatCard
-                    title="Available Sheets"
-                    value={formatNumber(stats?.purchase?.total_sheets_available || 0)}
-                    subtitle={`${formatNumber(stats?.purchase?.total_sheets || 0)} total`}
-                    icon={ShoppingCart}
-                    color="info"
-                />
+                <StatCard title="Printing Stock" value={formatNumber(stats?.printing_coating?.printing_stock_available || 0)} subtitle={`${formatNumber(stats?.printing_coating?.total_printing_stock || 0)} total`} icon={Printer} color="primary" />
+                <StatCard title="Finished Goods" value={formatNumber(stats?.finished_goods?.available_stock || 0)} subtitle={`${formatNumber(stats?.finished_goods?.total_produced || 0)} produced`} icon={Package} color="success" />
+                <StatCard title="Pending Orders" value={formatNumber(stats?.dispatch?.pending_orders || 0)} subtitle={`${formatNumber(stats?.dispatch?.total_dispatched || 0)} dispatched`} icon={Truck} color="warning" />
+                <StatCard title="Available Sheets" value={formatNumber(stats?.purchase?.total_sheets_available || 0)} subtitle={`${formatNumber(stats?.purchase?.total_sheets || 0)} total`} icon={ShoppingCart} color="info" />
             </div>
 
             {/* Stock Lists */}
@@ -2159,6 +2188,7 @@ const Dashboard = () => {
                     columns={purchaseColumns}
                     data={purchaseStock}
                     emptyMessage="No raw material stock"
+                    onExport={() => exportToExcel(purchaseStock, purchaseColumns, 'Raw_Material_Stock')}
                 />
                 
                 <StockTable
@@ -2167,6 +2197,7 @@ const Dashboard = () => {
                     columns={printingColumns}
                     data={printingStock.filter(s => s.printing_done > 0)}
                     emptyMessage="No printing stock"
+                    onExport={() => exportToExcel(printingStock.filter(s => s.printing_done > 0), printingColumns, 'Printing_Stock')}
                 />
                 
                 <StockTable
@@ -2175,6 +2206,7 @@ const Dashboard = () => {
                     columns={finishedColumns}
                     data={finishedGoods.filter(s => s.produced > 0)}
                     emptyMessage="No finished goods stock"
+                    onExport={() => exportToExcel(finishedGoods.filter(s => s.produced > 0), finishedColumns, 'Finished_Goods_Stock')}
                 />
             </div>
         </div>
@@ -2608,12 +2640,14 @@ export default Dispatch;
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { authAPI } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Package, AlertCircle, Loader2 } from 'lucide-react';
 import { seedAPI } from '../lib/api';
+import { toast } from 'sonner';
 
 const Login = () => {
     const [email, setEmail] = useState('');
@@ -2644,9 +2678,9 @@ const Login = () => {
         try {
             await seedAPI.seed();
             setError('');
-            alert('Seed data created! Default admin: admin@crm.com / admin123');
+            toast.success('System initialized! Default admin: admin@crm.com / admin123');
         } catch (err) {
-            setError('Failed to seed data');
+            toast.error('Failed to initialize system');
         } finally {
             setSeeding(false);
         }
@@ -2654,12 +2688,7 @@ const Login = () => {
 
     return (
         <div 
-            className="min-h-screen flex items-center justify-center p-4 relative"
-            style={{
-                backgroundImage: `linear-gradient(to bottom, rgba(9, 9, 11, 0.85), rgba(9, 9, 11, 0.95)), url('https://images.unsplash.com/photo-1673095025656-233e3973075b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzR8MHwxfHNlYXJjaHw0fHxpbmR1c3RyaWFsJTIwcGFpbnQlMjBmYWN0b3J5JTIwaW50ZXJpb3IlMjBkYXJrJTIwbW9kZXxlbnwwfHx8fDE3NzM4MjM3ODJ8MA&ixlib=rb-4.1.0&q=85')`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-            }}
+            className="min-h-screen flex items-center justify-center p-4 relative bg-background"
             data-testid="login-page"
         >
             <Card className="w-full max-w-md bg-card/95 backdrop-blur-sm border-border rounded-sm">
@@ -2671,10 +2700,10 @@ const Login = () => {
                     </div>
                     <div>
                         <CardTitle className="font-display text-3xl font-bold tracking-tight uppercase">
-                            MFGCRM
+                            TIMESTIN
                         </CardTitle>
                         <CardDescription className="text-xs tracking-widest uppercase mt-2">
-                            Manufacturing Control System
+                            Manufacturing CRM
                         </CardDescription>
                     </div>
                 </CardHeader>
@@ -2741,7 +2770,7 @@ const Login = () => {
                             </div>
                             <div className="relative flex justify-center text-xs uppercase">
                                 <span className="bg-card px-2 text-muted-foreground tracking-widest">
-                                    First Time?
+                                    First Time Setup
                                 </span>
                             </div>
                         </div>
@@ -2757,15 +2786,15 @@ const Login = () => {
                             {seeding ? (
                                 <>
                                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                    Creating Data...
+                                    Initializing...
                                 </>
                             ) : (
-                                'Initialize System Data'
+                                'Initialize System'
                             )}
                         </Button>
 
                         <p className="text-center text-xs text-muted-foreground">
-                            Click above to create default brands, sizes, and admin account
+                            Creates default brands, sizes & admin account (admin@crm.com / admin123)
                         </p>
                     </form>
                 </CardContent>

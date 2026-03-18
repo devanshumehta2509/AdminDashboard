@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { authAPI } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Package, AlertCircle, Loader2 } from 'lucide-react';
 import { seedAPI } from '../lib/api';
+import { toast } from 'sonner';
 
 const Login = () => {
     const [email, setEmail] = useState('');
@@ -37,9 +39,9 @@ const Login = () => {
         try {
             await seedAPI.seed();
             setError('');
-            alert('Seed data created! Default admin: admin@crm.com / admin123');
+            toast.success('System initialized! Default admin: admin@crm.com / admin123');
         } catch (err) {
-            setError('Failed to seed data');
+            toast.error('Failed to initialize system');
         } finally {
             setSeeding(false);
         }
@@ -47,12 +49,7 @@ const Login = () => {
 
     return (
         <div 
-            className="min-h-screen flex items-center justify-center p-4 relative"
-            style={{
-                backgroundImage: `linear-gradient(to bottom, rgba(9, 9, 11, 0.85), rgba(9, 9, 11, 0.95)), url('https://images.unsplash.com/photo-1673095025656-233e3973075b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzR8MHwxfHNlYXJjaHw0fHxpbmR1c3RyaWFsJTIwcGFpbnQlMjBmYWN0b3J5JTIwaW50ZXJpb3IlMjBkYXJrJTIwbW9kZXxlbnwwfHx8fDE3NzM4MjM3ODJ8MA&ixlib=rb-4.1.0&q=85')`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-            }}
+            className="min-h-screen flex items-center justify-center p-4 relative bg-background"
             data-testid="login-page"
         >
             <Card className="w-full max-w-md bg-card/95 backdrop-blur-sm border-border rounded-sm">
@@ -64,10 +61,10 @@ const Login = () => {
                     </div>
                     <div>
                         <CardTitle className="font-display text-3xl font-bold tracking-tight uppercase">
-                            MFGCRM
+                            TIMESTIN
                         </CardTitle>
                         <CardDescription className="text-xs tracking-widest uppercase mt-2">
-                            Manufacturing Control System
+                            Manufacturing CRM
                         </CardDescription>
                     </div>
                 </CardHeader>
@@ -134,7 +131,7 @@ const Login = () => {
                             </div>
                             <div className="relative flex justify-center text-xs uppercase">
                                 <span className="bg-card px-2 text-muted-foreground tracking-widest">
-                                    First Time?
+                                    First Time Setup
                                 </span>
                             </div>
                         </div>
@@ -150,15 +147,15 @@ const Login = () => {
                             {seeding ? (
                                 <>
                                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                    Creating Data...
+                                    Initializing...
                                 </>
                             ) : (
-                                'Initialize System Data'
+                                'Initialize System'
                             )}
                         </Button>
 
                         <p className="text-center text-xs text-muted-foreground">
-                            Click above to create default brands, sizes, and admin account
+                            Creates default brands, sizes & admin account (admin@crm.com / admin123)
                         </p>
                     </form>
                 </CardContent>
