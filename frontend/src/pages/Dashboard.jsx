@@ -156,9 +156,9 @@ const Dashboard = () => {
                     color="warning"
                 />
                 <StatCard
-                    title="Total Sheets"
-                    value={formatNumber(stats?.purchase?.total_sheets || 0)}
-                    subtitle={`${formatNumber(stats?.purchase?.total_weight || 0)} kg total weight`}
+                    title="Available Sheets"
+                    value={formatNumber(stats?.purchase?.total_sheets_available || 0)}
+                    subtitle={`${formatNumber(stats?.purchase?.total_sheets || 0)} total sheets`}
                     icon={ShoppingCart}
                     color="info"
                 />
@@ -307,10 +307,10 @@ const Dashboard = () => {
                         <div className="grid grid-cols-2 gap-4">
                             <div className="p-4 bg-secondary/50 rounded-sm border border-border">
                                 <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Raw Material Used
+                                    Sheets Used
                                 </p>
                                 <p className="font-display text-2xl font-bold mt-1">
-                                    {formatNumber(stats?.printing_coating?.raw_material_used || 0)} kg
+                                    {formatNumber(stats?.printing_coating?.total_sheets_used || 0)}
                                 </p>
                             </div>
                             <div className="p-4 bg-secondary/50 rounded-sm border border-border">

@@ -64,6 +64,7 @@ export const sizesAPI = {
 // Purchase APIs
 export const purchaseAPI = {
     getAll: () => api.get('/purchases'),
+    getAvailable: () => api.get('/purchases/available'),
     create: (data) => api.post('/purchases', data),
     delete: (id) => api.delete(`/purchases/${id}`),
 };

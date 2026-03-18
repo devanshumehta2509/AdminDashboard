@@ -365,9 +365,10 @@ const Purchase = () => {
                                         <th>Size 2</th>
                                         <th>Temper</th>
                                         <th>Weight</th>
-                                        <th>No. of Sheets</th>
+                                        <th>Total Sheets</th>
+                                        <th>Used</th>
+                                        <th>Available</th>
                                         <th>Supplier</th>
-                                        <th>Invoice</th>
                                         <th>By</th>
                                         <th></th>
                                     </tr>
@@ -382,11 +383,16 @@ const Purchase = () => {
                                             <td>{purchase.size2}</td>
                                             <td>{purchase.temper}</td>
                                             <td>{formatNumber(purchase.weight)} kg</td>
-                                            <td className="text-primary font-bold">
+                                            <td className="font-mono">
                                                 {formatNumber(purchase.no_of_sheets)}
                                             </td>
+                                            <td className="text-warning font-mono">
+                                                {formatNumber(purchase.sheets_used || 0)}
+                                            </td>
+                                            <td className="text-success font-bold font-mono">
+                                                {formatNumber(purchase.sheets_available || (purchase.no_of_sheets - (purchase.sheets_used || 0)))}
+                                            </td>
                                             <td>{purchase.supplier || '-'}</td>
-                                            <td>{purchase.invoice_number || '-'}</td>
                                             <td className="text-muted-foreground">{purchase.created_by}</td>
                                             <td>
                                                 <Button

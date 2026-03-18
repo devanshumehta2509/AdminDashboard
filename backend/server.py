@@ -97,6 +97,8 @@ class PurchaseItem(BaseModel):
     temper: str
     weight: float
     no_of_sheets: int
+    sheets_used: int = 0
+    sheets_available: int = 0
     supplier: Optional[str] = None
     invoice_number: Optional[str] = None
     purchase_date: str
@@ -108,22 +110,26 @@ class JobBrandEntry(BaseModel):
     brand_name: str
     bodies_count: int
 
-class PrintingJobCreate(BaseModel):
-    job_number: str
+class JobSizeEntry(BaseModel):
     size_id: str
     size_name: str
     brands: List[JobBrandEntry]
-    raw_material_used: Optional[float] = 0
+
+class PrintingJobCreate(BaseModel):
+    job_number: str
+    raw_material_id: str
+    sizes: List[JobSizeEntry]
     notes: Optional[str] = None
 
 class PrintingJobResponse(BaseModel):
     id: str
     job_number: str
-    size_id: str
-    size_name: str
-    brands: List[JobBrandEntry]
+    raw_material_id: str
+    raw_material_sr_no: str
+    raw_material_size: str
+    sheets_from_material: int
+    sizes: List[JobSizeEntry]
     total_bodies: int
-    raw_material_used: float
     status: str  # pending, in_progress, completed
     notes: Optional[str] = None
     job_date: str
@@ -131,7 +137,6 @@ class PrintingJobResponse(BaseModel):
 
 class PrintingJobUpdate(BaseModel):
     status: Optional[str] = None
-    raw_material_used: Optional[float] = None
     notes: Optional[str] = None
 
 # Production Models
@@ -384,6 +389,8 @@ async def create_purchase(purchase_data: PurchaseItemCreate, user: dict = Depend
         "temper": purchase_data.temper,
         "weight": purchase_data.weight,
         "no_of_sheets": no_of_sheets,
+        "sheets_used": 0,
+        "sheets_available": no_of_sheets,
         "supplier": purchase_data.supplier,
         "invoice_number": purchase_data.invoice_number,
         "purchase_date": now,
@@ -395,7 +402,36 @@ async def create_purchase(purchase_data: PurchaseItemCreate, user: dict = Depend
 @api_router.get("/purchases", response_model=List[PurchaseItem])
 async def get_purchases(user: dict = Depends(get_current_user)):
     purchases = await db.purchases.find({}, {"_id": 0}).sort("purchase_date", -1).to_list(1000)
+    # Ensure sheets_used and sheets_available fields exist
+    for p in purchases:
+        if "sheets_used" not in p:
+            p["sheets_used"] = 0
+        if "sheets_available" not in p:
+            p["sheets_available"] = p.get("no_of_sheets", 0) - p.get("sheets_used", 0)
     return [PurchaseItem(**p) for p in purchases]
+
+@api_router.get("/purchases/available")
+async def get_available_purchases(user: dict = Depends(get_current_user)):
+    """Get raw materials with available sheets"""
+    purchases = await db.purchases.find({}, {"_id": 0}).sort("purchase_date", -1).to_list(1000)
+    available = []
+    for p in purchases:
+        sheets_used = p.get("sheets_used", 0)
+        sheets_available = p.get("no_of_sheets", 0) - sheets_used
+        if sheets_available > 0:
+            available.append({
+                "id": p["id"],
+                "sr_no": p["sr_no"],
+                "gauge": p["gauge"],
+                "size1": p["size1"],
+                "size2": p["size2"],
+                "temper": p["temper"],
+                "no_of_sheets": p["no_of_sheets"],
+                "sheets_used": sheets_used,
+                "sheets_available": sheets_available,
+                "display_name": f"{p['sr_no']} - {p['size1']}x{p['size2']} ({sheets_available} sheets)"
+            })
+    return available
 
 @api_router.delete("/purchases/{purchase_id}")
 async def delete_purchase(purchase_id: str, user: dict = Depends(get_current_user)):
@@ -411,28 +447,68 @@ async def create_printing_job(job_data: PrintingJobCreate, user: dict = Depends(
     job_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     
-    total_bodies = sum(b.bodies_count for b in job_data.brands)
+    # Get raw material info
+    raw_material = await db.purchases.find_one({"id": job_data.raw_material_id}, {"_id": 0})
+    if not raw_material:
+        raise HTTPException(status_code=404, detail="Raw material not found")
+    
+    sheets_available = raw_material.get("no_of_sheets", 0) - raw_material.get("sheets_used", 0)
+    if sheets_available <= 0:
+        raise HTTPException(status_code=400, detail="No sheets available from this raw material")
+    
+    # Calculate total bodies from all sizes
+    total_bodies = 0
+    for size_entry in job_data.sizes:
+        for brand in size_entry.brands:
+            total_bodies += brand.bodies_count
     
     doc = {
         "id": job_id,
         "job_number": job_data.job_number,
-        "size_id": job_data.size_id,
-        "size_name": job_data.size_name,
-        "brands": [b.model_dump() for b in job_data.brands],
+        "raw_material_id": job_data.raw_material_id,
+        "raw_material_sr_no": raw_material["sr_no"],
+        "raw_material_size": f"{raw_material['size1']}x{raw_material['size2']}",
+        "sheets_from_material": sheets_available,
+        "sizes": [s.model_dump() for s in job_data.sizes],
         "total_bodies": total_bodies,
-        "raw_material_used": job_data.raw_material_used,
         "status": "pending",
         "notes": job_data.notes,
         "job_date": now,
         "created_by": user["username"]
     }
     await db.printing_jobs.insert_one(doc)
+    
+    # Update raw material sheets_used
+    await db.purchases.update_one(
+        {"id": job_data.raw_material_id},
+        {"$set": {"sheets_used": raw_material.get("sheets_used", 0) + sheets_available}}
+    )
+    
     return PrintingJobResponse(**doc)
 
 @api_router.get("/printing-jobs", response_model=List[PrintingJobResponse])
 async def get_printing_jobs(user: dict = Depends(get_current_user)):
     jobs = await db.printing_jobs.find({}, {"_id": 0}).sort("job_date", -1).to_list(1000)
-    return [PrintingJobResponse(**j) for j in jobs]
+    result = []
+    for j in jobs:
+        # Handle old jobs that might not have new fields
+        if "raw_material_sr_no" not in j:
+            j["raw_material_sr_no"] = "N/A"
+        if "raw_material_size" not in j:
+            j["raw_material_size"] = "N/A"
+        if "sheets_from_material" not in j:
+            j["sheets_from_material"] = 0
+        if "raw_material_id" not in j:
+            j["raw_material_id"] = ""
+        if "sizes" not in j:
+            # Convert old format to new format
+            j["sizes"] = [{
+                "size_id": j.get("size_id", ""),
+                "size_name": j.get("size_name", "N/A"),
+                "brands": j.get("brands", [])
+            }]
+        result.append(PrintingJobResponse(**j))
+    return result
 
 @api_router.put("/printing-jobs/{job_id}")
 async def update_printing_job(job_id: str, update_data: PrintingJobUpdate, user: dict = Depends(get_current_user)):
@@ -545,6 +621,7 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     total_printed_bodies = sum(j.get("total_bodies", 0) for j in printing_jobs)
     pending_jobs = sum(1 for j in printing_jobs if j.get("status") == "pending")
     completed_jobs = sum(1 for j in printing_jobs if j.get("status") == "completed")
+    total_sheets_used = sum(j.get("sheets_from_material", 0) for j in printing_jobs)
     
     # Finished Goods (total produced)
     production = await db.production.find({}, {"_id": 0}).to_list(1000)
@@ -558,17 +635,15 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     # Purchase Stats
     purchases = await db.purchases.find({}, {"_id": 0}).to_list(1000)
     total_sheets = sum(p.get("no_of_sheets", 0) for p in purchases)
+    total_sheets_available = sum(p.get("no_of_sheets", 0) - p.get("sheets_used", 0) for p in purchases)
     total_weight = sum(p.get("weight", 0) for p in purchases)
-    
-    # Raw material used
-    total_raw_material_used = sum(j.get("raw_material_used", 0) for j in printing_jobs)
     
     return {
         "printing_coating": {
             "total_bodies": total_printed_bodies,
             "pending_jobs": pending_jobs,
             "completed_jobs": completed_jobs,
-            "raw_material_used": total_raw_material_used
+            "total_sheets_used": total_sheets_used
         },
         "finished_goods": {
             "total_produced": total_finished_goods,
@@ -580,6 +655,7 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
         },
         "purchase": {
             "total_sheets": total_sheets,
+            "total_sheets_available": total_sheets_available,
             "total_weight": total_weight,
             "total_items": len(purchases)
         }
@@ -631,17 +707,28 @@ async def get_printing_stock(user: dict = Depends(get_current_user)):
     
     stock_map = {}
     for job in jobs:
-        size_name = job.get("size_name", "Unknown")
-        for brand in job.get("brands", []):
-            key = f"{brand['brand_name']}_{size_name}"
-            if key not in stock_map:
-                stock_map[key] = {
-                    "brand_name": brand["brand_name"],
-                    "size_name": size_name,
-                    "total_bodies": 0,
-                    "job_count": 0
-                }
-            stock_map[key]["total_bodies"] += brand.get("bodies_count", 0)
+        # Handle new format with multiple sizes
+        sizes = job.get("sizes", [])
+        if not sizes and job.get("brands"):
+            # Old format - single size
+            sizes = [{
+                "size_name": job.get("size_name", "Unknown"),
+                "brands": job.get("brands", [])
+            }]
+        
+        for size_entry in sizes:
+            size_name = size_entry.get("size_name", "Unknown")
+            for brand in size_entry.get("brands", []):
+                key = f"{brand['brand_name']}_{size_name}"
+                if key not in stock_map:
+                    stock_map[key] = {
+                        "brand_name": brand["brand_name"],
+                        "size_name": size_name,
+                        "total_bodies": 0,
+                        "job_count": 0
+                    }
+                stock_map[key]["total_bodies"] += brand.get("bodies_count", 0)
+                stock_map[key]["job_count"] += 1
             stock_map[key]["job_count"] += 1
     
     return list(stock_map.values())
