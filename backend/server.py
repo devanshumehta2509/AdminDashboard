@@ -77,22 +77,26 @@ class SizeResponse(BaseModel):
     name: str
     created_at: str
 
-# Purchase Models
+# Purchase Models (Raw Material - Metal Sheets)
 class PurchaseItemCreate(BaseModel):
-    material_name: str
-    quantity: float
-    unit: str
-    rate: float
+    sr_no: str
+    gauge: float
+    size1: float
+    size2: float
+    temper: str
+    weight: float
     supplier: Optional[str] = None
     invoice_number: Optional[str] = None
 
 class PurchaseItem(BaseModel):
     id: str
-    material_name: str
-    quantity: float
-    unit: str
-    rate: float
-    total_amount: float
+    sr_no: str
+    gauge: float
+    size1: float
+    size2: float
+    temper: str
+    weight: float
+    no_of_sheets: int
     supplier: Optional[str] = None
     invoice_number: Optional[str] = None
     purchase_date: str
@@ -367,13 +371,19 @@ async def create_purchase(purchase_data: PurchaseItemCreate, user: dict = Depend
     purchase_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     
+    # Calculate No of Sheets: WEIGHT / (GAUGE * SIZE1 * SIZE2 / 100000 * 0.785)
+    divisor = (purchase_data.gauge * purchase_data.size1 * purchase_data.size2 / 100000) * 0.785
+    no_of_sheets = int(purchase_data.weight / divisor) if divisor > 0 else 0
+    
     doc = {
         "id": purchase_id,
-        "material_name": purchase_data.material_name,
-        "quantity": purchase_data.quantity,
-        "unit": purchase_data.unit,
-        "rate": purchase_data.rate,
-        "total_amount": purchase_data.quantity * purchase_data.rate,
+        "sr_no": purchase_data.sr_no,
+        "gauge": purchase_data.gauge,
+        "size1": purchase_data.size1,
+        "size2": purchase_data.size2,
+        "temper": purchase_data.temper,
+        "weight": purchase_data.weight,
+        "no_of_sheets": no_of_sheets,
         "supplier": purchase_data.supplier,
         "invoice_number": purchase_data.invoice_number,
         "purchase_date": now,
@@ -547,7 +557,8 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     
     # Purchase Stats
     purchases = await db.purchases.find({}, {"_id": 0}).to_list(1000)
-    total_purchase_value = sum(p.get("total_amount", 0) for p in purchases)
+    total_sheets = sum(p.get("no_of_sheets", 0) for p in purchases)
+    total_weight = sum(p.get("weight", 0) for p in purchases)
     
     # Raw material used
     total_raw_material_used = sum(j.get("raw_material_used", 0) for j in printing_jobs)
@@ -568,7 +579,8 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
             "pending_orders": pending_orders
         },
         "purchase": {
-            "total_value": total_purchase_value,
+            "total_sheets": total_sheets,
+            "total_weight": total_weight,
             "total_items": len(purchases)
         }
     }

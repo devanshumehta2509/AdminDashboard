@@ -4,13 +4,10 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { purchaseAPI } from '../lib/api';
-import { formatDate, formatCurrency, formatNumber } from '../lib/utils';
-import { Plus, Trash2, ShoppingCart, Loader2, AlertCircle } from 'lucide-react';
+import { formatDate, formatNumber } from '../lib/utils';
+import { Plus, Trash2, ShoppingCart, Loader2, AlertCircle, Layers } from 'lucide-react';
 import { toast } from 'sonner';
-
-const UNITS = ['KG', 'LTR', 'PCS', 'MTR', 'SETS'];
 
 const Purchase = () => {
     const [purchases, setPurchases] = useState([]);
@@ -20,10 +17,12 @@ const Purchase = () => {
     
     // Form state
     const [formData, setFormData] = useState({
-        material_name: '',
-        quantity: '',
-        unit: '',
-        rate: '',
+        sr_no: '',
+        gauge: '',
+        size1: '',
+        size2: '',
+        temper: '',
+        weight: '',
         supplier: '',
         invoice_number: ''
     });
@@ -44,9 +43,23 @@ const Purchase = () => {
         }
     };
 
+    // Calculate No of Sheets preview
+    const calculateSheets = () => {
+        const gauge = parseFloat(formData.gauge) || 0;
+        const size1 = parseFloat(formData.size1) || 0;
+        const size2 = parseFloat(formData.size2) || 0;
+        const weight = parseFloat(formData.weight) || 0;
+        
+        if (gauge > 0 && size1 > 0 && size2 > 0 && weight > 0) {
+            const divisor = (gauge * size1 * size2 / 100000) * 0.785;
+            return Math.floor(weight / divisor);
+        }
+        return 0;
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!formData.material_name || !formData.quantity || !formData.unit || !formData.rate) {
+        if (!formData.sr_no || !formData.gauge || !formData.size1 || !formData.size2 || !formData.temper || !formData.weight) {
             toast.error('Please fill all required fields');
             return;
         }
@@ -54,41 +67,49 @@ const Purchase = () => {
         setSubmitting(true);
         try {
             await purchaseAPI.create({
-                ...formData,
-                quantity: parseFloat(formData.quantity),
-                rate: parseFloat(formData.rate)
+                sr_no: formData.sr_no,
+                gauge: parseFloat(formData.gauge),
+                size1: parseFloat(formData.size1),
+                size2: parseFloat(formData.size2),
+                temper: formData.temper,
+                weight: parseFloat(formData.weight),
+                supplier: formData.supplier || null,
+                invoice_number: formData.invoice_number || null
             });
-            toast.success('Purchase added successfully');
+            toast.success('Raw material entry added successfully');
             setDialogOpen(false);
             setFormData({
-                material_name: '',
-                quantity: '',
-                unit: '',
-                rate: '',
+                sr_no: '',
+                gauge: '',
+                size1: '',
+                size2: '',
+                temper: '',
+                weight: '',
                 supplier: '',
                 invoice_number: ''
             });
             fetchPurchases();
         } catch (err) {
-            toast.error('Failed to add purchase');
+            toast.error('Failed to add entry');
         } finally {
             setSubmitting(false);
         }
     };
 
     const handleDelete = async (id) => {
-        if (!window.confirm('Are you sure you want to delete this purchase?')) return;
+        if (!window.confirm('Are you sure you want to delete this entry?')) return;
         
         try {
             await purchaseAPI.delete(id);
-            toast.success('Purchase deleted');
+            toast.success('Entry deleted');
             fetchPurchases();
         } catch (err) {
-            toast.error('Failed to delete purchase');
+            toast.error('Failed to delete entry');
         }
     };
 
-    const totalValue = purchases.reduce((sum, p) => sum + (p.total_amount || 0), 0);
+    const totalSheets = purchases.reduce((sum, p) => sum + (p.no_of_sheets || 0), 0);
+    const totalWeight = purchases.reduce((sum, p) => sum + (p.weight || 0), 0);
 
     return (
         <div className="space-y-6 animate-fade-in" data-testid="purchase-page">
@@ -96,122 +117,155 @@ const Purchase = () => {
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                     <p className="text-muted-foreground">
-                        Manage raw material purchases
+                        Manage raw material (metal sheets) purchases
                     </p>
                 </div>
                 <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
                     <DialogTrigger asChild>
                         <Button className="font-bold uppercase tracking-wider rounded-sm" data-testid="add-purchase-btn">
                             <Plus className="w-4 h-4 mr-2" />
-                            Add Purchase
+                            Add Entry
                         </Button>
                     </DialogTrigger>
-                    <DialogContent className="bg-card border-border rounded-sm max-w-md">
+                    <DialogContent className="bg-card border-border rounded-sm max-w-lg">
                         <DialogHeader>
                             <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                Add Purchase
+                                Add Raw Material Entry
                             </DialogTitle>
                         </DialogHeader>
                         <form onSubmit={handleSubmit} className="space-y-4 mt-4">
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Material Name *
-                                </Label>
-                                <Input
-                                    value={formData.material_name}
-                                    onChange={(e) => setFormData({...formData, material_name: e.target.value})}
-                                    placeholder="e.g., Paint Thinner"
-                                    className="bg-background border-input rounded-sm"
-                                    data-testid="purchase-material-name"
-                                />
-                            </div>
-                            
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2">
                                     <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                        Quantity *
+                                        Sr. No *
                                     </Label>
                                     <Input
-                                        type="number"
-                                        step="0.01"
-                                        value={formData.quantity}
-                                        onChange={(e) => setFormData({...formData, quantity: e.target.value})}
-                                        placeholder="0"
+                                        value={formData.sr_no}
+                                        onChange={(e) => setFormData({...formData, sr_no: e.target.value})}
+                                        placeholder="e.g., RM-001"
                                         className="bg-background border-input rounded-sm font-mono"
-                                        data-testid="purchase-quantity"
+                                        data-testid="purchase-sr-no"
                                     />
                                 </div>
                                 <div className="space-y-2">
                                     <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                        Unit *
+                                        Gauge *
                                     </Label>
-                                    <Select 
-                                        value={formData.unit} 
-                                        onValueChange={(value) => setFormData({...formData, unit: value})}
-                                    >
-                                        <SelectTrigger className="bg-background border-input rounded-sm" data-testid="purchase-unit">
-                                            <SelectValue placeholder="Select" />
-                                        </SelectTrigger>
-                                        <SelectContent className="bg-card border-border rounded-sm">
-                                            {UNITS.map(unit => (
-                                                <SelectItem key={unit} value={unit}>{unit}</SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
+                                    <Input
+                                        type="number"
+                                        step="0.001"
+                                        value={formData.gauge}
+                                        onChange={(e) => setFormData({...formData, gauge: e.target.value})}
+                                        placeholder="e.g., 0.22"
+                                        className="bg-background border-input rounded-sm font-mono"
+                                        data-testid="purchase-gauge"
+                                    />
                                 </div>
                             </div>
 
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Rate (per unit) *
-                                </Label>
-                                <Input
-                                    type="number"
-                                    step="0.01"
-                                    value={formData.rate}
-                                    onChange={(e) => setFormData({...formData, rate: e.target.value})}
-                                    placeholder="0.00"
-                                    className="bg-background border-input rounded-sm font-mono"
-                                    data-testid="purchase-rate"
-                                />
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Size 1 *
+                                    </Label>
+                                    <Input
+                                        type="number"
+                                        step="0.01"
+                                        value={formData.size1}
+                                        onChange={(e) => setFormData({...formData, size1: e.target.value})}
+                                        placeholder="e.g., 914"
+                                        className="bg-background border-input rounded-sm font-mono"
+                                        data-testid="purchase-size1"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Size 2 *
+                                    </Label>
+                                    <Input
+                                        type="number"
+                                        step="0.01"
+                                        value={formData.size2}
+                                        onChange={(e) => setFormData({...formData, size2: e.target.value})}
+                                        placeholder="e.g., 1219"
+                                        className="bg-background border-input rounded-sm font-mono"
+                                        data-testid="purchase-size2"
+                                    />
+                                </div>
                             </div>
 
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Supplier
-                                </Label>
-                                <Input
-                                    value={formData.supplier}
-                                    onChange={(e) => setFormData({...formData, supplier: e.target.value})}
-                                    placeholder="Supplier name"
-                                    className="bg-background border-input rounded-sm"
-                                    data-testid="purchase-supplier"
-                                />
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Temper *
+                                    </Label>
+                                    <Input
+                                        value={formData.temper}
+                                        onChange={(e) => setFormData({...formData, temper: e.target.value})}
+                                        placeholder="e.g., T4, T5, DR8"
+                                        className="bg-background border-input rounded-sm"
+                                        data-testid="purchase-temper"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Weight (kg) *
+                                    </Label>
+                                    <Input
+                                        type="number"
+                                        step="0.01"
+                                        value={formData.weight}
+                                        onChange={(e) => setFormData({...formData, weight: e.target.value})}
+                                        placeholder="e.g., 5000"
+                                        className="bg-background border-input rounded-sm font-mono"
+                                        data-testid="purchase-weight"
+                                    />
+                                </div>
                             </div>
 
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Invoice Number
-                                </Label>
-                                <Input
-                                    value={formData.invoice_number}
-                                    onChange={(e) => setFormData({...formData, invoice_number: e.target.value})}
-                                    placeholder="INV-001"
-                                    className="bg-background border-input rounded-sm font-mono"
-                                    data-testid="purchase-invoice"
-                                />
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Supplier
+                                    </Label>
+                                    <Input
+                                        value={formData.supplier}
+                                        onChange={(e) => setFormData({...formData, supplier: e.target.value})}
+                                        placeholder="Supplier name"
+                                        className="bg-background border-input rounded-sm"
+                                        data-testid="purchase-supplier"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                        Invoice No.
+                                    </Label>
+                                    <Input
+                                        value={formData.invoice_number}
+                                        onChange={(e) => setFormData({...formData, invoice_number: e.target.value})}
+                                        placeholder="INV-001"
+                                        className="bg-background border-input rounded-sm font-mono"
+                                        data-testid="purchase-invoice"
+                                    />
+                                </div>
                             </div>
 
-                            {formData.quantity && formData.rate && (
-                                <div className="p-3 bg-secondary/50 rounded-sm border border-border">
-                                    <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                        Total Amount
-                                    </p>
-                                    <p className="font-display text-2xl font-bold text-primary">
-                                        {formatCurrency(parseFloat(formData.quantity) * parseFloat(formData.rate))}
+                            {/* Auto-calculated sheets preview */}
+                            <div className="p-4 bg-primary/10 rounded-sm border border-primary/20">
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                            No. of Sheets (Auto-Calculated)
+                                        </p>
+                                        <p className="text-xs text-muted-foreground mt-1">
+                                            = Weight ÷ (Gauge × Size1 × Size2 ÷ 100000 × 0.785)
+                                        </p>
+                                    </div>
+                                    <p className="font-display text-3xl font-bold text-primary">
+                                        {formatNumber(calculateSheets())}
                                     </p>
                                 </div>
-                            )}
+                            </div>
 
                             <Button 
                                 type="submit" 
@@ -225,7 +279,7 @@ const Purchase = () => {
                                         Adding...
                                     </>
                                 ) : (
-                                    'Add Purchase'
+                                    'Add Entry'
                                 )}
                             </Button>
                         </form>
@@ -243,24 +297,39 @@ const Purchase = () => {
                             </div>
                             <div>
                                 <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Items
+                                    Total Entries
                                 </p>
                                 <p className="font-display text-2xl font-bold">{purchases.length}</p>
                             </div>
                         </div>
                     </CardContent>
                 </Card>
-                <Card className="industrial-card sm:col-span-2">
+                <Card className="industrial-card">
                     <CardContent className="p-4">
                         <div className="flex items-center gap-3">
                             <div className="p-2 bg-success/10 rounded-sm border border-success/20">
-                                <ShoppingCart className="w-5 h-5 text-success" />
+                                <Layers className="w-5 h-5 text-success" />
                             </div>
                             <div>
                                 <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Value
+                                    Total Sheets
                                 </p>
-                                <p className="font-display text-2xl font-bold">{formatCurrency(totalValue)}</p>
+                                <p className="font-display text-2xl font-bold">{formatNumber(totalSheets)}</p>
+                            </div>
+                        </div>
+                    </CardContent>
+                </Card>
+                <Card className="industrial-card">
+                    <CardContent className="p-4">
+                        <div className="flex items-center gap-3">
+                            <div className="p-2 bg-info/10 rounded-sm border border-info/20">
+                                <ShoppingCart className="w-5 h-5 text-info" />
+                            </div>
+                            <div>
+                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                                    Total Weight
+                                </p>
+                                <p className="font-display text-2xl font-bold">{formatNumber(totalWeight)} kg</p>
                             </div>
                         </div>
                     </CardContent>
@@ -271,7 +340,7 @@ const Purchase = () => {
             <Card className="industrial-card">
                 <CardHeader>
                     <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                        Purchase History
+                        Raw Material Inventory
                     </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
@@ -282,7 +351,7 @@ const Purchase = () => {
                     ) : purchases.length === 0 ? (
                         <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
                             <AlertCircle className="w-8 h-8 mb-2" />
-                            <p>No purchases found</p>
+                            <p>No raw material entries found</p>
                         </div>
                     ) : (
                         <div className="overflow-x-auto">
@@ -290,10 +359,13 @@ const Purchase = () => {
                                 <thead>
                                     <tr>
                                         <th>Date</th>
-                                        <th>Material</th>
-                                        <th>Qty</th>
-                                        <th>Rate</th>
-                                        <th>Total</th>
+                                        <th>Sr. No</th>
+                                        <th>Gauge</th>
+                                        <th>Size 1</th>
+                                        <th>Size 2</th>
+                                        <th>Temper</th>
+                                        <th>Weight</th>
+                                        <th>No. of Sheets</th>
                                         <th>Supplier</th>
                                         <th>Invoice</th>
                                         <th>By</th>
@@ -304,11 +376,14 @@ const Purchase = () => {
                                     {purchases.map((purchase) => (
                                         <tr key={purchase.id} data-testid={`purchase-row-${purchase.id}`}>
                                             <td>{formatDate(purchase.purchase_date)}</td>
-                                            <td className="font-medium">{purchase.material_name}</td>
-                                            <td>{formatNumber(purchase.quantity)} {purchase.unit}</td>
-                                            <td>{formatCurrency(purchase.rate)}</td>
-                                            <td className="text-primary font-medium">
-                                                {formatCurrency(purchase.total_amount)}
+                                            <td className="font-medium">{purchase.sr_no}</td>
+                                            <td>{purchase.gauge}</td>
+                                            <td>{purchase.size1}</td>
+                                            <td>{purchase.size2}</td>
+                                            <td>{purchase.temper}</td>
+                                            <td>{formatNumber(purchase.weight)} kg</td>
+                                            <td className="text-primary font-bold">
+                                                {formatNumber(purchase.no_of_sheets)}
                                             </td>
                                             <td>{purchase.supplier || '-'}</td>
                                             <td>{purchase.invoice_number || '-'}</td>

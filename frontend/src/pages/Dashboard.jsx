@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { dashboardAPI } from '../lib/api';
-import { formatNumber, formatCurrency } from '../lib/utils';
+import { formatNumber } from '../lib/utils';
 import { 
     Package, 
     Printer, 
@@ -156,9 +156,9 @@ const Dashboard = () => {
                     color="warning"
                 />
                 <StatCard
-                    title="Purchase Value"
-                    value={formatCurrency(stats?.purchase?.total_value || 0)}
-                    subtitle={`${stats?.purchase?.total_items || 0} items purchased`}
+                    title="Total Sheets"
+                    value={formatNumber(stats?.purchase?.total_sheets || 0)}
+                    subtitle={`${formatNumber(stats?.purchase?.total_weight || 0)} kg total weight`}
                     icon={ShoppingCart}
                     color="info"
                 />
