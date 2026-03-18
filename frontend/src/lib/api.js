@@ -95,8 +95,9 @@ export const dispatchAPI = {
 // Dashboard APIs
 export const dashboardAPI = {
     getStats: () => api.get('/dashboard/stats'),
-    getStockByBrand: () => api.get('/dashboard/stock-by-brand'),
-    getPrintingStock: () => api.get('/dashboard/printing-stock'),
+    getPurchaseStock: () => api.get('/dashboard/purchase-stock'),
+    getPrintingStockList: () => api.get('/dashboard/printing-stock-list'),
+    getFinishedGoodsList: () => api.get('/dashboard/finished-goods-list'),
 };
 
 // Seed Data

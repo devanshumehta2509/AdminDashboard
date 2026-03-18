@@ -146,6 +146,7 @@ class ProductionEntryCreate(BaseModel):
     size_id: str
     size_name: str
     quantity_produced: int
+    printing_stock_used: int = 0
     printing_job_id: Optional[str] = None
     notes: Optional[str] = None
 
@@ -156,6 +157,7 @@ class ProductionEntryResponse(BaseModel):
     size_id: str
     size_name: str
     quantity_produced: int
+    printing_stock_used: int = 0
     printing_job_id: Optional[str] = None
     notes: Optional[str] = None
     production_date: str
@@ -543,6 +545,7 @@ async def create_production(prod_data: ProductionEntryCreate, user: dict = Depen
         "size_id": prod_data.size_id,
         "size_name": prod_data.size_name,
         "quantity_produced": prod_data.quantity_produced,
+        "printing_stock_used": prod_data.printing_stock_used,
         "printing_job_id": prod_data.printing_job_id,
         "notes": prod_data.notes,
         "production_date": now,
@@ -554,6 +557,9 @@ async def create_production(prod_data: ProductionEntryCreate, user: dict = Depen
 @api_router.get("/production", response_model=List[ProductionEntryResponse])
 async def get_production(user: dict = Depends(get_current_user)):
     entries = await db.production.find({}, {"_id": 0}).sort("production_date", -1).to_list(1000)
+    for e in entries:
+        if "printing_stock_used" not in e:
+            e["printing_stock_used"] = 0
     return [ProductionEntryResponse(**e) for e in entries]
 
 @api_router.delete("/production/{prod_id}")
@@ -616,20 +622,28 @@ async def delete_dispatch(dispatch_id: str, user: dict = Depends(get_current_use
 
 @api_router.get("/dashboard/stats")
 async def get_dashboard_stats(user: dict = Depends(get_current_user)):
-    # Printing/Coating Stock (total bodies from completed jobs)
+    # Printing/Coating Stock
     printing_jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
-    total_printed_bodies = sum(j.get("total_bodies", 0) for j in printing_jobs)
     pending_jobs = sum(1 for j in printing_jobs if j.get("status") == "pending")
     completed_jobs = sum(1 for j in printing_jobs if j.get("status") == "completed")
-    total_sheets_used = sum(j.get("sheets_from_material", 0) for j in printing_jobs)
+    
+    # Calculate total printing stock (bodies * sheets)
+    total_printing_stock = 0
+    for job in printing_jobs:
+        sheets = job.get("sheets_from_material", 0)
+        total_bodies = job.get("total_bodies", 0)
+        total_printing_stock += (total_bodies * sheets)
     
     # Finished Goods (total produced)
     production = await db.production.find({}, {"_id": 0}).to_list(1000)
     total_finished_goods = sum(p.get("quantity_produced", 0) for p in production)
     
+    # Total printing used in production
+    total_printing_used = sum(p.get("printing_stock_used", 0) for p in production)
+    
     # Dispatch Stats
     dispatches = await db.dispatch.find({}, {"_id": 0}).to_list(1000)
-    total_dispatched = sum(d.get("quantity", 0) for d in dispatches if d.get("status") == "dispatched")
+    total_dispatched = sum(d.get("quantity", 0) for d in dispatches if d.get("status") in ["dispatched", "delivered"])
     pending_orders = sum(1 for d in dispatches if d.get("status") == "pending")
     
     # Purchase Stats
@@ -640,10 +654,10 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     
     return {
         "printing_coating": {
-            "total_bodies": total_printed_bodies,
+            "total_printing_stock": total_printing_stock,
+            "printing_stock_available": total_printing_stock - total_printing_used,
             "pending_jobs": pending_jobs,
-            "completed_jobs": completed_jobs,
-            "total_sheets_used": total_sheets_used
+            "completed_jobs": completed_jobs
         },
         "finished_goods": {
             "total_produced": total_finished_goods,
@@ -661,9 +675,72 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
         }
     }
 
-@api_router.get("/dashboard/stock-by-brand")
-async def get_stock_by_brand(user: dict = Depends(get_current_user)):
-    # Get production by brand
+@api_router.get("/dashboard/purchase-stock")
+async def get_purchase_stock(user: dict = Depends(get_current_user)):
+    """Get raw material stock by size"""
+    purchases = await db.purchases.find({}, {"_id": 0}).to_list(1000)
+    
+    stock_map = {}
+    for p in purchases:
+        size_key = f"{p['size1']}x{p['size2']}"
+        if size_key not in stock_map:
+            stock_map[size_key] = {
+                "size": size_key,
+                "gauge": p.get("gauge", 0),
+                "total_sheets": 0,
+                "sheets_used": 0,
+                "sheets_available": 0,
+                "total_weight": 0
+            }
+        stock_map[size_key]["total_sheets"] += p.get("no_of_sheets", 0)
+        stock_map[size_key]["sheets_used"] += p.get("sheets_used", 0)
+        stock_map[size_key]["sheets_available"] += (p.get("no_of_sheets", 0) - p.get("sheets_used", 0))
+        stock_map[size_key]["total_weight"] += p.get("weight", 0)
+    
+    return list(stock_map.values())
+
+@api_router.get("/dashboard/printing-stock-list")
+async def get_printing_stock_list(user: dict = Depends(get_current_user)):
+    """Get printing stock by size and brand (Printing Done - Production Usage)"""
+    jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
+    production = await db.production.find({}, {"_id": 0}).to_list(1000)
+    
+    # Calculate printing done (bodies * sheets) by size and brand
+    stock_map = {}
+    for job in jobs:
+        sheets = job.get("sheets_from_material", 0)
+        sizes = job.get("sizes", [])
+        
+        for size_entry in sizes:
+            size_name = size_entry.get("size_name", "Unknown")
+            for brand in size_entry.get("brands", []):
+                key = f"{size_name}_{brand['brand_name']}"
+                if key not in stock_map:
+                    stock_map[key] = {
+                        "size_name": size_name,
+                        "brand_name": brand["brand_name"],
+                        "printing_done": 0,
+                        "used_in_production": 0,
+                        "available": 0
+                    }
+                # Printing stock = bodies * sheets
+                stock_map[key]["printing_done"] += (brand.get("bodies_count", 0) * sheets)
+    
+    # Subtract production usage
+    for p in production:
+        key = f"{p.get('size_name', '')}_{p.get('brand_name', '')}"
+        if key in stock_map:
+            stock_map[key]["used_in_production"] += p.get("printing_stock_used", 0)
+    
+    # Calculate available
+    for key in stock_map:
+        stock_map[key]["available"] = stock_map[key]["printing_done"] - stock_map[key]["used_in_production"]
+    
+    return list(stock_map.values())
+
+@api_router.get("/dashboard/finished-goods-list")
+async def get_finished_goods_list(user: dict = Depends(get_current_user)):
+    """Get finished goods stock by size and brand"""
     production = await db.production.find({}, {"_id": 0}).to_list(1000)
     dispatches = await db.dispatch.find({}, {"_id": 0}).to_list(1000)
     
@@ -671,65 +748,27 @@ async def get_stock_by_brand(user: dict = Depends(get_current_user)):
     
     # Add production
     for p in production:
-        key = f"{p['brand_name']}_{p['size_name']}"
+        key = f"{p.get('size_name', '')}_{p.get('brand_name', '')}"
         if key not in stock_map:
             stock_map[key] = {
-                "brand_name": p["brand_name"],
-                "size_name": p["size_name"],
+                "size_name": p.get("size_name", ""),
+                "brand_name": p.get("brand_name", ""),
                 "produced": 0,
-                "dispatched": 0
+                "dispatched": 0,
+                "available": 0
             }
         stock_map[key]["produced"] += p.get("quantity_produced", 0)
     
     # Subtract dispatched
     for d in dispatches:
         if d.get("status") in ["dispatched", "delivered"]:
-            key = f"{d['brand_name']}_{d['size_name']}"
+            key = f"{d.get('size_name', '')}_{d.get('brand_name', '')}"
             if key in stock_map:
                 stock_map[key]["dispatched"] += d.get("quantity", 0)
     
-    result = []
-    for key, val in stock_map.items():
-        result.append({
-            "brand_name": val["brand_name"],
-            "size_name": val["size_name"],
-            "produced": val["produced"],
-            "dispatched": val["dispatched"],
-            "available": val["produced"] - val["dispatched"]
-        })
-    
-    return result
-
-@api_router.get("/dashboard/printing-stock")
-async def get_printing_stock(user: dict = Depends(get_current_user)):
-    """Get printing/coating bodies stock by brand and size"""
-    jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
-    
-    stock_map = {}
-    for job in jobs:
-        # Handle new format with multiple sizes
-        sizes = job.get("sizes", [])
-        if not sizes and job.get("brands"):
-            # Old format - single size
-            sizes = [{
-                "size_name": job.get("size_name", "Unknown"),
-                "brands": job.get("brands", [])
-            }]
-        
-        for size_entry in sizes:
-            size_name = size_entry.get("size_name", "Unknown")
-            for brand in size_entry.get("brands", []):
-                key = f"{brand['brand_name']}_{size_name}"
-                if key not in stock_map:
-                    stock_map[key] = {
-                        "brand_name": brand["brand_name"],
-                        "size_name": size_name,
-                        "total_bodies": 0,
-                        "job_count": 0
-                    }
-                stock_map[key]["total_bodies"] += brand.get("bodies_count", 0)
-                stock_map[key]["job_count"] += 1
-            stock_map[key]["job_count"] += 1
+    # Calculate available
+    for key in stock_map:
+        stock_map[key]["available"] = stock_map[key]["produced"] - stock_map[key]["dispatched"]
     
     return list(stock_map.values())
 

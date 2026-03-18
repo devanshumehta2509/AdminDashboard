@@ -1,30 +1,12 @@
 # Manufacturing CRM - Complete Code Export
 
-## Login Credentials
-- **Admin**: admin@crm.com / admin123
+## Login: admin@crm.com / admin123
 
-## Project Structure
-```
-/app/
-├── backend/
-│   └── server.py          # FastAPI backend (all APIs)
-├── frontend/src/
-│   ├── App.js             # Main React app with routes
-│   ├── App.css            # App styles
-│   ├── index.css          # Global styles & theme
-│   ├── lib/api.js         # API client
-│   ├── lib/utils.js       # Utilities
-│   ├── context/AuthContext.js
-│   ├── components/Layout.jsx
-│   └── pages/
-│       ├── Login.jsx
-│       ├── Dashboard.jsx
-│       ├── Purchase.jsx
-│       ├── Printing.jsx
-│       ├── Production.jsx
-│       ├── Dispatch.jsx
-│       └── Admin.jsx
-```
+## Formulas
+- **No. of Sheets** = Weight ÷ (Gauge × Size1 × Size2 ÷ 100000 × 0.785)
+- **Printing Stock** = Bodies in Job × Sheets from Raw Material
+- **Printing Stock Available** = Printing Done - Used in Production
+- **Finished Goods Available** = Produced - Dispatched
 
 ---
 
@@ -178,6 +160,7 @@ class ProductionEntryCreate(BaseModel):
     size_id: str
     size_name: str
     quantity_produced: int
+    printing_stock_used: int = 0
     printing_job_id: Optional[str] = None
     notes: Optional[str] = None
 
@@ -188,6 +171,7 @@ class ProductionEntryResponse(BaseModel):
     size_id: str
     size_name: str
     quantity_produced: int
+    printing_stock_used: int = 0
     printing_job_id: Optional[str] = None
     notes: Optional[str] = None
     production_date: str
@@ -575,6 +559,7 @@ async def create_production(prod_data: ProductionEntryCreate, user: dict = Depen
         "size_id": prod_data.size_id,
         "size_name": prod_data.size_name,
         "quantity_produced": prod_data.quantity_produced,
+        "printing_stock_used": prod_data.printing_stock_used,
         "printing_job_id": prod_data.printing_job_id,
         "notes": prod_data.notes,
         "production_date": now,
@@ -586,6 +571,9 @@ async def create_production(prod_data: ProductionEntryCreate, user: dict = Depen
 @api_router.get("/production", response_model=List[ProductionEntryResponse])
 async def get_production(user: dict = Depends(get_current_user)):
     entries = await db.production.find({}, {"_id": 0}).sort("production_date", -1).to_list(1000)
+    for e in entries:
+        if "printing_stock_used" not in e:
+            e["printing_stock_used"] = 0
     return [ProductionEntryResponse(**e) for e in entries]
 
 @api_router.delete("/production/{prod_id}")
@@ -648,20 +636,28 @@ async def delete_dispatch(dispatch_id: str, user: dict = Depends(get_current_use
 
 @api_router.get("/dashboard/stats")
 async def get_dashboard_stats(user: dict = Depends(get_current_user)):
-    # Printing/Coating Stock (total bodies from completed jobs)
+    # Printing/Coating Stock
     printing_jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
-    total_printed_bodies = sum(j.get("total_bodies", 0) for j in printing_jobs)
     pending_jobs = sum(1 for j in printing_jobs if j.get("status") == "pending")
     completed_jobs = sum(1 for j in printing_jobs if j.get("status") == "completed")
-    total_sheets_used = sum(j.get("sheets_from_material", 0) for j in printing_jobs)
+    
+    # Calculate total printing stock (bodies * sheets)
+    total_printing_stock = 0
+    for job in printing_jobs:
+        sheets = job.get("sheets_from_material", 0)
+        total_bodies = job.get("total_bodies", 0)
+        total_printing_stock += (total_bodies * sheets)
     
     # Finished Goods (total produced)
     production = await db.production.find({}, {"_id": 0}).to_list(1000)
     total_finished_goods = sum(p.get("quantity_produced", 0) for p in production)
     
+    # Total printing used in production
+    total_printing_used = sum(p.get("printing_stock_used", 0) for p in production)
+    
     # Dispatch Stats
     dispatches = await db.dispatch.find({}, {"_id": 0}).to_list(1000)
-    total_dispatched = sum(d.get("quantity", 0) for d in dispatches if d.get("status") == "dispatched")
+    total_dispatched = sum(d.get("quantity", 0) for d in dispatches if d.get("status") in ["dispatched", "delivered"])
     pending_orders = sum(1 for d in dispatches if d.get("status") == "pending")
     
     # Purchase Stats
@@ -672,10 +668,10 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
     
     return {
         "printing_coating": {
-            "total_bodies": total_printed_bodies,
+            "total_printing_stock": total_printing_stock,
+            "printing_stock_available": total_printing_stock - total_printing_used,
             "pending_jobs": pending_jobs,
-            "completed_jobs": completed_jobs,
-            "total_sheets_used": total_sheets_used
+            "completed_jobs": completed_jobs
         },
         "finished_goods": {
             "total_produced": total_finished_goods,
@@ -693,9 +689,72 @@ async def get_dashboard_stats(user: dict = Depends(get_current_user)):
         }
     }
 
-@api_router.get("/dashboard/stock-by-brand")
-async def get_stock_by_brand(user: dict = Depends(get_current_user)):
-    # Get production by brand
+@api_router.get("/dashboard/purchase-stock")
+async def get_purchase_stock(user: dict = Depends(get_current_user)):
+    """Get raw material stock by size"""
+    purchases = await db.purchases.find({}, {"_id": 0}).to_list(1000)
+    
+    stock_map = {}
+    for p in purchases:
+        size_key = f"{p['size1']}x{p['size2']}"
+        if size_key not in stock_map:
+            stock_map[size_key] = {
+                "size": size_key,
+                "gauge": p.get("gauge", 0),
+                "total_sheets": 0,
+                "sheets_used": 0,
+                "sheets_available": 0,
+                "total_weight": 0
+            }
+        stock_map[size_key]["total_sheets"] += p.get("no_of_sheets", 0)
+        stock_map[size_key]["sheets_used"] += p.get("sheets_used", 0)
+        stock_map[size_key]["sheets_available"] += (p.get("no_of_sheets", 0) - p.get("sheets_used", 0))
+        stock_map[size_key]["total_weight"] += p.get("weight", 0)
+    
+    return list(stock_map.values())
+
+@api_router.get("/dashboard/printing-stock-list")
+async def get_printing_stock_list(user: dict = Depends(get_current_user)):
+    """Get printing stock by size and brand (Printing Done - Production Usage)"""
+    jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
+    production = await db.production.find({}, {"_id": 0}).to_list(1000)
+    
+    # Calculate printing done (bodies * sheets) by size and brand
+    stock_map = {}
+    for job in jobs:
+        sheets = job.get("sheets_from_material", 0)
+        sizes = job.get("sizes", [])
+        
+        for size_entry in sizes:
+            size_name = size_entry.get("size_name", "Unknown")
+            for brand in size_entry.get("brands", []):
+                key = f"{size_name}_{brand['brand_name']}"
+                if key not in stock_map:
+                    stock_map[key] = {
+                        "size_name": size_name,
+                        "brand_name": brand["brand_name"],
+                        "printing_done": 0,
+                        "used_in_production": 0,
+                        "available": 0
+                    }
+                # Printing stock = bodies * sheets
+                stock_map[key]["printing_done"] += (brand.get("bodies_count", 0) * sheets)
+    
+    # Subtract production usage
+    for p in production:
+        key = f"{p.get('size_name', '')}_{p.get('brand_name', '')}"
+        if key in stock_map:
+            stock_map[key]["used_in_production"] += p.get("printing_stock_used", 0)
+    
+    # Calculate available
+    for key in stock_map:
+        stock_map[key]["available"] = stock_map[key]["printing_done"] - stock_map[key]["used_in_production"]
+    
+    return list(stock_map.values())
+
+@api_router.get("/dashboard/finished-goods-list")
+async def get_finished_goods_list(user: dict = Depends(get_current_user)):
+    """Get finished goods stock by size and brand"""
     production = await db.production.find({}, {"_id": 0}).to_list(1000)
     dispatches = await db.dispatch.find({}, {"_id": 0}).to_list(1000)
     
@@ -703,65 +762,27 @@ async def get_stock_by_brand(user: dict = Depends(get_current_user)):
     
     # Add production
     for p in production:
-        key = f"{p['brand_name']}_{p['size_name']}"
+        key = f"{p.get('size_name', '')}_{p.get('brand_name', '')}"
         if key not in stock_map:
             stock_map[key] = {
-                "brand_name": p["brand_name"],
-                "size_name": p["size_name"],
+                "size_name": p.get("size_name", ""),
+                "brand_name": p.get("brand_name", ""),
                 "produced": 0,
-                "dispatched": 0
+                "dispatched": 0,
+                "available": 0
             }
         stock_map[key]["produced"] += p.get("quantity_produced", 0)
     
     # Subtract dispatched
     for d in dispatches:
         if d.get("status") in ["dispatched", "delivered"]:
-            key = f"{d['brand_name']}_{d['size_name']}"
+            key = f"{d.get('size_name', '')}_{d.get('brand_name', '')}"
             if key in stock_map:
                 stock_map[key]["dispatched"] += d.get("quantity", 0)
     
-    result = []
-    for key, val in stock_map.items():
-        result.append({
-            "brand_name": val["brand_name"],
-            "size_name": val["size_name"],
-            "produced": val["produced"],
-            "dispatched": val["dispatched"],
-            "available": val["produced"] - val["dispatched"]
-        })
-    
-    return result
-
-@api_router.get("/dashboard/printing-stock")
-async def get_printing_stock(user: dict = Depends(get_current_user)):
-    """Get printing/coating bodies stock by brand and size"""
-    jobs = await db.printing_jobs.find({}, {"_id": 0}).to_list(1000)
-    
-    stock_map = {}
-    for job in jobs:
-        # Handle new format with multiple sizes
-        sizes = job.get("sizes", [])
-        if not sizes and job.get("brands"):
-            # Old format - single size
-            sizes = [{
-                "size_name": job.get("size_name", "Unknown"),
-                "brands": job.get("brands", [])
-            }]
-        
-        for size_entry in sizes:
-            size_name = size_entry.get("size_name", "Unknown")
-            for brand in size_entry.get("brands", []):
-                key = f"{brand['brand_name']}_{size_name}"
-                if key not in stock_map:
-                    stock_map[key] = {
-                        "brand_name": brand["brand_name"],
-                        "size_name": size_name,
-                        "total_bodies": 0,
-                        "job_count": 0
-                    }
-                stock_map[key]["total_bodies"] += brand.get("bodies_count", 0)
-                stock_map[key]["job_count"] += 1
-            stock_map[key]["job_count"] += 1
+    # Calculate available
+    for key in stock_map:
+        stock_map[key]["available"] = stock_map[key]["produced"] - stock_map[key]["dispatched"]
     
     return list(stock_map.values())
 
@@ -981,39 +1002,6 @@ function App() {
 }
 
 export default App;
-```
-
-
-## Frontend - App.css
-```javascript
-.App {
-    min-height: 100vh;
-}
-
-/* Status badge colors */
-.status-pending {
-    @apply bg-yellow-500/20 text-yellow-400 border border-yellow-500/30;
-}
-
-.status-completed,
-.status-dispatched,
-.status-delivered {
-    @apply bg-green-500/20 text-green-400 border border-green-500/30;
-}
-
-.status-in_progress {
-    @apply bg-blue-500/20 text-blue-400 border border-blue-500/30;
-}
-
-/* Glow effect for primary elements */
-.glow-primary {
-    box-shadow: 0 0 20px hsl(24 95% 48% / 0.3);
-}
-
-/* Industrial card style */
-.industrial-card {
-    @apply bg-card border border-border rounded-sm;
-}
 ```
 
 
@@ -1304,8 +1292,9 @@ export const dispatchAPI = {
 // Dashboard APIs
 export const dashboardAPI = {
     getStats: () => api.get('/dashboard/stats'),
-    getStockByBrand: () => api.get('/dashboard/stock-by-brand'),
-    getPrintingStock: () => api.get('/dashboard/printing-stock'),
+    getPurchaseStock: () => api.get('/dashboard/purchase-stock'),
+    getPrintingStockList: () => api.get('/dashboard/printing-stock-list'),
+    getFinishedGoodsList: () => api.get('/dashboard/finished-goods-list'),
 };
 
 // Seed Data
@@ -2008,54 +1997,55 @@ import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { dashboardAPI } from '../lib/api';
 import { formatNumber } from '../lib/utils';
-import { 
-    Package, 
-    Printer, 
-    Factory, 
-    Truck, 
-    ShoppingCart,
-    TrendingUp,
-    AlertCircle,
-    Loader2
-} from 'lucide-react';
-import {
-    BarChart,
-    Bar,
-    XAxis,
-    YAxis,
-    CartesianGrid,
-    Tooltip,
-    ResponsiveContainer,
-    PieChart,
-    Pie,
-    Cell
-} from 'recharts';
+import { Package, Printer, Factory, Truck, ShoppingCart, Loader2, AlertCircle, Layers } from 'lucide-react';
 
-const CHART_COLORS = ['#ea580c', '#22c55e', '#0ea5e9', '#eab308', '#8b5cf6'];
-
-const StatCard = ({ title, value, subtitle, icon: Icon, trend, color = 'primary' }) => (
-    <Card className="industrial-card" data-testid={`stat-${title.toLowerCase().replace(/\s+/g, '-')}`}>
-        <CardContent className="p-6">
-            <div className="flex items-start justify-between">
-                <div>
-                    <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2">
-                        {title}
-                    </p>
-                    <p className="font-display text-3xl font-bold tracking-tight">
-                        {value}
-                    </p>
-                    {subtitle && (
-                        <p className="text-sm text-muted-foreground mt-1">{subtitle}</p>
-                    )}
+const StatCard = ({ title, value, subtitle, icon: Icon, color = 'primary' }) => (
+    <Card className="industrial-card">
+        <CardContent className="p-4">
+            <div className="flex items-center gap-3">
+                <div className={`p-2 bg-${color}/10 rounded-sm border border-${color}/20`}>
+                    <Icon className={`w-5 h-5 text-${color}`} />
                 </div>
-                <div className={`p-3 rounded-sm bg-${color}/10 border border-${color}/20`}>
-                    <Icon className={`w-6 h-6 text-${color}`} />
+                <div>
+                    <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">{title}</p>
+                    <p className="font-display text-2xl font-bold">{value}</p>
+                    {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
                 </div>
             </div>
-            {trend && (
-                <div className="flex items-center gap-1 mt-4 text-sm text-success">
-                    <TrendingUp className="w-4 h-4" />
-                    <span>{trend}</span>
+        </CardContent>
+    </Card>
+);
+
+const StockTable = ({ title, icon: Icon, columns, data, emptyMessage }) => (
+    <Card className="industrial-card">
+        <CardHeader className="pb-3">
+            <CardTitle className="font-display text-lg font-bold tracking-tight uppercase flex items-center gap-2">
+                <Icon className="w-5 h-5 text-primary" /> {title}
+            </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+            {data.length === 0 ? (
+                <div className="flex items-center justify-center h-32 text-muted-foreground text-sm">
+                    <AlertCircle className="w-4 h-4 mr-2" /> {emptyMessage}
+                </div>
+            ) : (
+                <div className="overflow-x-auto">
+                    <table className="data-table">
+                        <thead>
+                            <tr>{columns.map((col, i) => <th key={i}>{col.header}</th>)}</tr>
+                        </thead>
+                        <tbody>
+                            {data.map((row, idx) => (
+                                <tr key={idx}>
+                                    {columns.map((col, i) => (
+                                        <td key={i} className={col.className || ''}>
+                                            {col.render ? col.render(row) : row[col.key]}
+                                        </td>
+                                    ))}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
                 </div>
             )}
         </CardContent>
@@ -2064,8 +2054,9 @@ const StatCard = ({ title, value, subtitle, icon: Icon, trend, color = 'primary'
 
 const Dashboard = () => {
     const [stats, setStats] = useState(null);
-    const [stockByBrand, setStockByBrand] = useState([]);
+    const [purchaseStock, setPurchaseStock] = useState([]);
     const [printingStock, setPrintingStock] = useState([]);
+    const [finishedGoods, setFinishedGoods] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
@@ -2076,81 +2067,71 @@ const Dashboard = () => {
     const fetchDashboardData = async () => {
         try {
             setLoading(true);
-            const [statsRes, stockRes, printingRes] = await Promise.all([
+            const [statsRes, purchaseRes, printingRes, finishedRes] = await Promise.all([
                 dashboardAPI.getStats(),
-                dashboardAPI.getStockByBrand(),
-                dashboardAPI.getPrintingStock()
+                dashboardAPI.getPurchaseStock(),
+                dashboardAPI.getPrintingStockList(),
+                dashboardAPI.getFinishedGoodsList()
             ]);
             setStats(statsRes.data);
-            setStockByBrand(stockRes.data);
+            setPurchaseStock(purchaseRes.data);
             setPrintingStock(printingRes.data);
+            setFinishedGoods(finishedRes.data);
         } catch (err) {
             setError('Failed to load dashboard data');
-            console.error(err);
         } finally {
             setLoading(false);
         }
     };
 
     if (loading) {
-        return (
-            <div className="flex items-center justify-center h-64" data-testid="dashboard-loading">
-                <Loader2 className="w-8 h-8 animate-spin text-primary" />
-            </div>
-        );
+        return <div className="flex items-center justify-center h-64"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>;
     }
 
     if (error) {
-        return (
-            <div className="flex items-center justify-center h-64 text-destructive" data-testid="dashboard-error">
-                <AlertCircle className="w-6 h-6 mr-2" />
-                {error}
-            </div>
-        );
+        return <div className="flex items-center justify-center h-64 text-destructive"><AlertCircle className="w-6 h-6 mr-2" />{error}</div>;
     }
 
-    // Prepare chart data
-    const topStockData = stockByBrand
-        .sort((a, b) => b.available - a.available)
-        .slice(0, 8)
-        .map(item => ({
-            name: `${item.brand_name.slice(0, 12)}...`,
-            fullName: `${item.brand_name} (${item.size_name})`,
-            stock: item.available,
-            produced: item.produced,
-            dispatched: item.dispatched
-        }));
+    const purchaseColumns = [
+        { header: 'Size', key: 'size', className: 'font-medium' },
+        { header: 'Gauge', key: 'gauge' },
+        { header: 'Total Sheets', key: 'total_sheets', render: (r) => formatNumber(r.total_sheets) },
+        { header: 'Used', key: 'sheets_used', render: (r) => <span className="text-warning">{formatNumber(r.sheets_used)}</span> },
+        { header: 'Available', key: 'sheets_available', render: (r) => <span className="text-success font-bold">{formatNumber(r.sheets_available)}</span> },
+        { header: 'Weight (kg)', key: 'total_weight', render: (r) => formatNumber(r.total_weight) }
+    ];
 
-    const printingChartData = printingStock
-        .sort((a, b) => b.total_bodies - a.total_bodies)
-        .slice(0, 8)
-        .map(item => ({
-            name: `${item.brand_name.slice(0, 12)}...`,
-            fullName: `${item.brand_name} (${item.size_name})`,
-            bodies: item.total_bodies
-        }));
+    const printingColumns = [
+        { header: 'Size', key: 'size_name', className: 'font-medium' },
+        { header: 'Brand', key: 'brand_name' },
+        { header: 'Printing Done', key: 'printing_done', render: (r) => formatNumber(r.printing_done) },
+        { header: 'Used in Production', key: 'used_in_production', render: (r) => <span className="text-warning">{formatNumber(r.used_in_production)}</span> },
+        { header: 'Available', key: 'available', render: (r) => <span className="text-success font-bold">{formatNumber(r.available)}</span> }
+    ];
 
-    const pieData = [
-        { name: 'Produced', value: stats?.finished_goods?.total_produced || 0 },
-        { name: 'Dispatched', value: stats?.dispatch?.total_dispatched || 0 },
-        { name: 'Available', value: stats?.finished_goods?.available_stock || 0 }
+    const finishedColumns = [
+        { header: 'Size', key: 'size_name', className: 'font-medium' },
+        { header: 'Brand', key: 'brand_name' },
+        { header: 'Produced', key: 'produced', render: (r) => formatNumber(r.produced) },
+        { header: 'Dispatched', key: 'dispatched', render: (r) => <span className="text-warning">{formatNumber(r.dispatched)}</span> },
+        { header: 'Available', key: 'available', render: (r) => <span className="text-success font-bold">{formatNumber(r.available)}</span> }
     ];
 
     return (
         <div className="space-y-6 animate-fade-in" data-testid="dashboard-page">
-            {/* Stats Grid */}
+            {/* Stats Cards */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                 <StatCard
                     title="Printing Stock"
-                    value={formatNumber(stats?.printing_coating?.total_bodies || 0)}
-                    subtitle={`${stats?.printing_coating?.completed_jobs || 0} jobs completed`}
+                    value={formatNumber(stats?.printing_coating?.printing_stock_available || 0)}
+                    subtitle={`${formatNumber(stats?.printing_coating?.total_printing_stock || 0)} total`}
                     icon={Printer}
                     color="primary"
                 />
                 <StatCard
                     title="Finished Goods"
                     value={formatNumber(stats?.finished_goods?.available_stock || 0)}
-                    subtitle={`${formatNumber(stats?.finished_goods?.total_produced || 0)} total produced`}
+                    subtitle={`${formatNumber(stats?.finished_goods?.total_produced || 0)} produced`}
                     icon={Package}
                     color="success"
                 />
@@ -2164,188 +2145,37 @@ const Dashboard = () => {
                 <StatCard
                     title="Available Sheets"
                     value={formatNumber(stats?.purchase?.total_sheets_available || 0)}
-                    subtitle={`${formatNumber(stats?.purchase?.total_sheets || 0)} total sheets`}
+                    subtitle={`${formatNumber(stats?.purchase?.total_sheets || 0)} total`}
                     icon={ShoppingCart}
                     color="info"
                 />
             </div>
 
-            {/* Charts Row */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {/* Finished Goods Stock Chart */}
-                <Card className="industrial-card" data-testid="finished-goods-chart">
-                    <CardHeader>
-                        <CardTitle className="font-display text-xl font-bold tracking-tight uppercase flex items-center gap-2">
-                            <Factory className="w-5 h-5 text-primary" />
-                            Finished Goods Stock
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        {topStockData.length > 0 ? (
-                            <ResponsiveContainer width="100%" height={300}>
-                                <BarChart data={topStockData} layout="vertical">
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                                    <XAxis type="number" stroke="#a1a1aa" fontSize={12} />
-                                    <YAxis 
-                                        type="category" 
-                                        dataKey="name" 
-                                        stroke="#a1a1aa" 
-                                        fontSize={11}
-                                        width={100}
-                                    />
-                                    <Tooltip 
-                                        contentStyle={{ 
-                                            backgroundColor: '#18181b', 
-                                            border: '1px solid #27272a',
-                                            borderRadius: '2px'
-                                        }}
-                                        labelFormatter={(label, payload) => payload[0]?.payload?.fullName || label}
-                                    />
-                                    <Bar dataKey="stock" fill="#22c55e" radius={[0, 2, 2, 0]} />
-                                </BarChart>
-                            </ResponsiveContainer>
-                        ) : (
-                            <div className="flex items-center justify-center h-[300px] text-muted-foreground">
-                                No production data available
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
-
-                {/* Printing/Coating Stock Chart */}
-                <Card className="industrial-card" data-testid="printing-stock-chart">
-                    <CardHeader>
-                        <CardTitle className="font-display text-xl font-bold tracking-tight uppercase flex items-center gap-2">
-                            <Printer className="w-5 h-5 text-primary" />
-                            Printing/Coating Bodies
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        {printingChartData.length > 0 ? (
-                            <ResponsiveContainer width="100%" height={300}>
-                                <BarChart data={printingChartData} layout="vertical">
-                                    <CartesianGrid strokeDasharray="3 3" stroke="#27272a" />
-                                    <XAxis type="number" stroke="#a1a1aa" fontSize={12} />
-                                    <YAxis 
-                                        type="category" 
-                                        dataKey="name" 
-                                        stroke="#a1a1aa" 
-                                        fontSize={11}
-                                        width={100}
-                                    />
-                                    <Tooltip 
-                                        contentStyle={{ 
-                                            backgroundColor: '#18181b', 
-                                            border: '1px solid #27272a',
-                                            borderRadius: '2px'
-                                        }}
-                                        labelFormatter={(label, payload) => payload[0]?.payload?.fullName || label}
-                                    />
-                                    <Bar dataKey="bodies" fill="#ea580c" radius={[0, 2, 2, 0]} />
-                                </BarChart>
-                            </ResponsiveContainer>
-                        ) : (
-                            <div className="flex items-center justify-center h-[300px] text-muted-foreground">
-                                No printing data available
-                            </div>
-                        )}
-                    </CardContent>
-                </Card>
-            </div>
-
-            {/* Overview Pie Chart */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <Card className="industrial-card" data-testid="overview-pie-chart">
-                    <CardHeader>
-                        <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                            Production Overview
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <ResponsiveContainer width="100%" height={250}>
-                            <PieChart>
-                                <Pie
-                                    data={pieData}
-                                    cx="50%"
-                                    cy="50%"
-                                    innerRadius={60}
-                                    outerRadius={80}
-                                    paddingAngle={2}
-                                    dataKey="value"
-                                >
-                                    {pieData.map((entry, index) => (
-                                        <Cell key={`cell-${index}`} fill={CHART_COLORS[index % CHART_COLORS.length]} />
-                                    ))}
-                                </Pie>
-                                <Tooltip 
-                                    contentStyle={{ 
-                                        backgroundColor: '#18181b', 
-                                        border: '1px solid #27272a',
-                                        borderRadius: '2px'
-                                    }}
-                                />
-                            </PieChart>
-                        </ResponsiveContainer>
-                        <div className="flex justify-center gap-6 mt-4">
-                            {pieData.map((entry, index) => (
-                                <div key={entry.name} className="flex items-center gap-2">
-                                    <div 
-                                        className="w-3 h-3 rounded-sm" 
-                                        style={{ backgroundColor: CHART_COLORS[index] }}
-                                    />
-                                    <span className="text-xs text-muted-foreground uppercase tracking-wider">
-                                        {entry.name}
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    </CardContent>
-                </Card>
-
-                {/* Quick Stats */}
-                <Card className="industrial-card lg:col-span-2" data-testid="quick-stats">
-                    <CardHeader>
-                        <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                            Quick Stats
-                        </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <div className="grid grid-cols-2 gap-4">
-                            <div className="p-4 bg-secondary/50 rounded-sm border border-border">
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Sheets Used
-                                </p>
-                                <p className="font-display text-2xl font-bold mt-1">
-                                    {formatNumber(stats?.printing_coating?.total_sheets_used || 0)}
-                                </p>
-                            </div>
-                            <div className="p-4 bg-secondary/50 rounded-sm border border-border">
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Pending Jobs
-                                </p>
-                                <p className="font-display text-2xl font-bold mt-1">
-                                    {formatNumber(stats?.printing_coating?.pending_jobs || 0)}
-                                </p>
-                            </div>
-                            <div className="p-4 bg-secondary/50 rounded-sm border border-border">
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Produced
-                                </p>
-                                <p className="font-display text-2xl font-bold mt-1">
-                                    {formatNumber(stats?.finished_goods?.total_produced || 0)}
-                                </p>
-                            </div>
-                            <div className="p-4 bg-secondary/50 rounded-sm border border-border">
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Dispatched
-                                </p>
-                                <p className="font-display text-2xl font-bold mt-1">
-                                    {formatNumber(stats?.dispatch?.total_dispatched || 0)}
-                                </p>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
+            {/* Stock Lists */}
+            <div className="grid grid-cols-1 gap-6">
+                <StockTable
+                    title="Raw Material Stock (Size-wise)"
+                    icon={Layers}
+                    columns={purchaseColumns}
+                    data={purchaseStock}
+                    emptyMessage="No raw material stock"
+                />
+                
+                <StockTable
+                    title="Printing Stock (Size & Brand-wise)"
+                    icon={Printer}
+                    columns={printingColumns}
+                    data={printingStock.filter(s => s.printing_done > 0)}
+                    emptyMessage="No printing stock"
+                />
+                
+                <StockTable
+                    title="Finished Goods Stock (Size & Brand-wise)"
+                    icon={Factory}
+                    columns={finishedColumns}
+                    data={finishedGoods.filter(s => s.produced > 0)}
+                    emptyMessage="No finished goods stock"
+                />
             </div>
         </div>
     );
@@ -3299,7 +3129,7 @@ import { Label } from '../components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Textarea } from '../components/ui/textarea';
-import { productionAPI, brandsAPI, sizesAPI, printingAPI } from '../lib/api';
+import { productionAPI, brandsAPI, sizesAPI } from '../lib/api';
 import { formatDate, formatNumber } from '../lib/utils';
 import { Plus, Trash2, Factory, Loader2, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
@@ -3308,37 +3138,31 @@ const Production = () => {
     const [production, setProduction] = useState([]);
     const [brands, setBrands] = useState([]);
     const [sizes, setSizes] = useState([]);
-    const [printingJobs, setPrintingJobs] = useState([]);
     const [loading, setLoading] = useState(true);
     const [dialogOpen, setDialogOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     
-    // Form state
     const [formData, setFormData] = useState({
         brand_id: '',
         size_id: '',
         quantity_produced: '',
-        printing_job_id: '',
+        printing_stock_used: '',
         notes: ''
     });
 
-    useEffect(() => {
-        fetchData();
-    }, []);
+    useEffect(() => { fetchData(); }, []);
 
     const fetchData = async () => {
         try {
             setLoading(true);
-            const [prodRes, brandsRes, sizesRes, jobsRes] = await Promise.all([
+            const [prodRes, brandsRes, sizesRes] = await Promise.all([
                 productionAPI.getAll(),
                 brandsAPI.getAll(),
-                sizesAPI.getAll(),
-                printingAPI.getAll()
+                sizesAPI.getAll()
             ]);
             setProduction(prodRes.data);
             setBrands(brandsRes.data);
             setSizes(sizesRes.data);
-            setPrintingJobs(jobsRes.data.filter(j => j.status === 'completed'));
         } catch (err) {
             toast.error('Failed to load data');
         } finally {
@@ -3348,8 +3172,7 @@ const Production = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        
-        if (!formData.brand_id || !formData.size_id || !formData.quantity_produced) {
+        if (!formData.brand_id || !formData.size_id || !formData.quantity_produced || !formData.printing_stock_used) {
             toast.error('Please fill all required fields');
             return;
         }
@@ -3365,270 +3188,125 @@ const Production = () => {
                 size_id: formData.size_id,
                 size_name: size?.name || '',
                 quantity_produced: parseInt(formData.quantity_produced),
-                printing_job_id: formData.printing_job_id || null,
+                printing_stock_used: parseInt(formData.printing_stock_used),
                 notes: formData.notes || null
             });
-            toast.success('Production entry added successfully');
+            toast.success('Production entry added');
             setDialogOpen(false);
-            resetForm();
+            setFormData({ brand_id: '', size_id: '', quantity_produced: '', printing_stock_used: '', notes: '' });
             fetchData();
         } catch (err) {
-            toast.error('Failed to add production entry');
+            toast.error('Failed to add entry');
         } finally {
             setSubmitting(false);
         }
     };
 
-    const resetForm = () => {
-        setFormData({
-            brand_id: '',
-            size_id: '',
-            quantity_produced: '',
-            printing_job_id: '',
-            notes: ''
-        });
-    };
-
     const handleDelete = async (id) => {
-        if (!window.confirm('Are you sure you want to delete this entry?')) return;
-        
+        if (!window.confirm('Delete this entry?')) return;
         try {
             await productionAPI.delete(id);
             toast.success('Entry deleted');
             fetchData();
         } catch (err) {
-            toast.error('Failed to delete entry');
+            toast.error('Failed to delete');
         }
     };
 
     const totalProduced = production.reduce((sum, p) => sum + (p.quantity_produced || 0), 0);
+    const totalPrintingUsed = production.reduce((sum, p) => sum + (p.printing_stock_used || 0), 0);
 
     return (
         <div className="space-y-6 animate-fade-in" data-testid="production-page">
-            {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                <div>
-                    <p className="text-muted-foreground">
-                        Record finished goods production
-                    </p>
-                </div>
-                <Dialog open={dialogOpen} onOpenChange={(open) => {
-                    setDialogOpen(open);
-                    if (!open) resetForm();
-                }}>
+                <p className="text-muted-foreground">Record finished goods production</p>
+                <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
                     <DialogTrigger asChild>
                         <Button className="font-bold uppercase tracking-wider rounded-sm" data-testid="add-production-btn">
-                            <Plus className="w-4 h-4 mr-2" />
-                            Add Production
+                            <Plus className="w-4 h-4 mr-2" /> Add Production
                         </Button>
                     </DialogTrigger>
                     <DialogContent className="bg-card border-border rounded-sm max-w-md">
                         <DialogHeader>
-                            <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                                Add Production Entry
-                            </DialogTitle>
+                            <DialogTitle className="font-display text-xl font-bold tracking-tight uppercase">Add Production Entry</DialogTitle>
                         </DialogHeader>
                         <form onSubmit={handleSubmit} className="space-y-4 mt-4">
                             <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Brand *
-                                </Label>
-                                <Select 
-                                    value={formData.brand_id} 
-                                    onValueChange={(value) => setFormData({...formData, brand_id: value})}
-                                >
-                                    <SelectTrigger className="bg-background border-input rounded-sm" data-testid="prod-brand">
-                                        <SelectValue placeholder="Select brand" />
-                                    </SelectTrigger>
-                                    <SelectContent className="bg-card border-border rounded-sm max-h-60">
-                                        {brands.map(brand => (
-                                            <SelectItem key={brand.id} value={brand.id}>{brand.name}</SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Size *
-                                </Label>
-                                <Select 
-                                    value={formData.size_id} 
-                                    onValueChange={(value) => setFormData({...formData, size_id: value})}
-                                >
+                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Size *</Label>
+                                <Select value={formData.size_id} onValueChange={(v) => setFormData({...formData, size_id: v})}>
                                     <SelectTrigger className="bg-background border-input rounded-sm" data-testid="prod-size">
                                         <SelectValue placeholder="Select size" />
                                     </SelectTrigger>
                                     <SelectContent className="bg-card border-border rounded-sm">
-                                        {sizes.map(size => (
-                                            <SelectItem key={size.id} value={size.id}>{size.name}</SelectItem>
-                                        ))}
+                                        {sizes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
                                     </SelectContent>
                                 </Select>
                             </div>
 
                             <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Quantity Produced *
-                                </Label>
-                                <Input
-                                    type="number"
-                                    value={formData.quantity_produced}
-                                    onChange={(e) => setFormData({...formData, quantity_produced: e.target.value})}
-                                    placeholder="0"
-                                    className="bg-background border-input rounded-sm font-mono"
-                                    data-testid="prod-quantity"
-                                />
-                            </div>
-
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    From Printing Job (Optional)
-                                </Label>
-                                <Select 
-                                    value={formData.printing_job_id} 
-                                    onValueChange={(value) => setFormData({...formData, printing_job_id: value})}
-                                >
-                                    <SelectTrigger className="bg-background border-input rounded-sm" data-testid="prod-job">
-                                        <SelectValue placeholder="Select job (optional)" />
+                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Brand *</Label>
+                                <Select value={formData.brand_id} onValueChange={(v) => setFormData({...formData, brand_id: v})}>
+                                    <SelectTrigger className="bg-background border-input rounded-sm" data-testid="prod-brand">
+                                        <SelectValue placeholder="Select brand" />
                                     </SelectTrigger>
                                     <SelectContent className="bg-card border-border rounded-sm max-h-60">
-                                        <SelectItem value="">None</SelectItem>
-                                        {printingJobs.map(job => (
-                                            <SelectItem key={job.id} value={job.id}>
-                                                {job.job_number} - {job.size_name}
-                                            </SelectItem>
-                                        ))}
+                                        {brands.map(b => <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>)}
                                     </SelectContent>
                                 </Select>
                             </div>
 
-                            <div className="space-y-2">
-                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Notes
-                                </Label>
-                                <Textarea
-                                    value={formData.notes}
-                                    onChange={(e) => setFormData({...formData, notes: e.target.value})}
-                                    placeholder="Optional notes..."
-                                    className="bg-background border-input rounded-sm"
-                                    data-testid="prod-notes"
-                                />
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Printing Stock Used *</Label>
+                                    <Input type="number" value={formData.printing_stock_used} onChange={(e) => setFormData({...formData, printing_stock_used: e.target.value})} placeholder="0" className="bg-background border-input rounded-sm font-mono" data-testid="prod-printing-used" />
+                                </div>
+                                <div className="space-y-2">
+                                    <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Qty Produced *</Label>
+                                    <Input type="number" value={formData.quantity_produced} onChange={(e) => setFormData({...formData, quantity_produced: e.target.value})} placeholder="0" className="bg-background border-input rounded-sm font-mono" data-testid="prod-quantity" />
+                                </div>
                             </div>
 
-                            <Button 
-                                type="submit" 
-                                className="w-full font-bold uppercase tracking-wider rounded-sm"
-                                disabled={submitting}
-                                data-testid="submit-production"
-                            >
-                                {submitting ? (
-                                    <>
-                                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                        Adding...
-                                    </>
-                                ) : (
-                                    'Add Production'
-                                )}
+                            <div className="space-y-2">
+                                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Notes</Label>
+                                <Textarea value={formData.notes} onChange={(e) => setFormData({...formData, notes: e.target.value})} placeholder="Optional notes..." className="bg-background border-input rounded-sm" data-testid="prod-notes" />
+                            </div>
+
+                            <Button type="submit" className="w-full font-bold uppercase tracking-wider rounded-sm" disabled={submitting} data-testid="submit-production">
+                                {submitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Adding...</> : 'Add Production'}
                             </Button>
                         </form>
                     </DialogContent>
                 </Dialog>
             </div>
 
-            {/* Stats */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Card className="industrial-card">
-                    <CardContent className="p-4">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2 bg-primary/10 rounded-sm border border-primary/20">
-                                <Factory className="w-5 h-5 text-primary" />
-                            </div>
-                            <div>
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Entries
-                                </p>
-                                <p className="font-display text-2xl font-bold">{production.length}</p>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
-                <Card className="industrial-card">
-                    <CardContent className="p-4">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2 bg-success/10 rounded-sm border border-success/20">
-                                <Factory className="w-5 h-5 text-success" />
-                            </div>
-                            <div>
-                                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                                    Total Produced
-                                </p>
-                                <p className="font-display text-2xl font-bold">{formatNumber(totalProduced)}</p>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <Card className="industrial-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="p-2 bg-primary/10 rounded-sm border border-primary/20"><Factory className="w-5 h-5 text-primary" /></div><div><p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Total Entries</p><p className="font-display text-2xl font-bold">{production.length}</p></div></div></CardContent></Card>
+                <Card className="industrial-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="p-2 bg-warning/10 rounded-sm border border-warning/20"><Factory className="w-5 h-5 text-warning" /></div><div><p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Printing Used</p><p className="font-display text-2xl font-bold">{formatNumber(totalPrintingUsed)}</p></div></div></CardContent></Card>
+                <Card className="industrial-card"><CardContent className="p-4"><div className="flex items-center gap-3"><div className="p-2 bg-success/10 rounded-sm border border-success/20"><Factory className="w-5 h-5 text-success" /></div><div><p className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Total Produced</p><p className="font-display text-2xl font-bold">{formatNumber(totalProduced)}</p></div></div></CardContent></Card>
             </div>
 
-            {/* Table */}
             <Card className="industrial-card">
-                <CardHeader>
-                    <CardTitle className="font-display text-xl font-bold tracking-tight uppercase">
-                        Production Records
-                    </CardTitle>
-                </CardHeader>
+                <CardHeader><CardTitle className="font-display text-xl font-bold tracking-tight uppercase">Production Records</CardTitle></CardHeader>
                 <CardContent className="p-0">
                     {loading ? (
-                        <div className="flex items-center justify-center h-48">
-                            <Loader2 className="w-6 h-6 animate-spin text-primary" />
-                        </div>
+                        <div className="flex items-center justify-center h-48"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
                     ) : production.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
-                            <AlertCircle className="w-8 h-8 mb-2" />
-                            <p>No production records found</p>
-                        </div>
+                        <div className="flex flex-col items-center justify-center h-48 text-muted-foreground"><AlertCircle className="w-8 h-8 mb-2" /><p>No production records</p></div>
                     ) : (
                         <div className="overflow-x-auto">
                             <table className="data-table" data-testid="production-table">
-                                <thead>
-                                    <tr>
-                                        <th>Date</th>
-                                        <th>Brand</th>
-                                        <th>Size</th>
-                                        <th>Quantity</th>
-                                        <th>Job Ref</th>
-                                        <th>Notes</th>
-                                        <th>By</th>
-                                        <th></th>
-                                    </tr>
-                                </thead>
+                                <thead><tr><th>Date</th><th>Size</th><th>Brand</th><th>Printing Used</th><th>Qty Produced</th><th>Notes</th><th>By</th><th></th></tr></thead>
                                 <tbody>
                                     {production.map((entry) => (
-                                        <tr key={entry.id} data-testid={`prod-row-${entry.id}`}>
+                                        <tr key={entry.id}>
                                             <td>{formatDate(entry.production_date)}</td>
-                                            <td className="font-medium">{entry.brand_name}</td>
-                                            <td>{entry.size_name}</td>
-                                            <td className="font-mono text-primary font-medium">
-                                                {formatNumber(entry.quantity_produced)}
-                                            </td>
-                                            <td className="text-muted-foreground">
-                                                {entry.printing_job_id ? 'Linked' : '-'}
-                                            </td>
-                                            <td className="max-w-xs truncate text-muted-foreground">
-                                                {entry.notes || '-'}
-                                            </td>
+                                            <td className="font-medium">{entry.size_name}</td>
+                                            <td>{entry.brand_name}</td>
+                                            <td className="font-mono text-warning">{formatNumber(entry.printing_stock_used || 0)}</td>
+                                            <td className="font-mono text-success font-bold">{formatNumber(entry.quantity_produced)}</td>
+                                            <td className="max-w-xs truncate text-muted-foreground">{entry.notes || '-'}</td>
                                             <td className="text-muted-foreground">{entry.created_by}</td>
-                                            <td>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    onClick={() => handleDelete(entry.id)}
-                                                    className="text-muted-foreground hover:text-destructive"
-                                                    data-testid={`delete-prod-${entry.id}`}
-                                                >
-                                                    <Trash2 className="w-4 h-4" />
-                                                </Button>
-                                            </td>
+                                            <td><Button variant="ghost" size="icon" onClick={() => handleDelete(entry.id)} className="text-muted-foreground hover:text-destructive"><Trash2 className="w-4 h-4" /></Button></td>
                                         </tr>
                                     ))}
                                 </tbody>
@@ -4067,98 +3745,5 @@ const Purchase = () => {
 };
 
 export default Purchase;
-```
-
-
-## Frontend - tailwind.config.js
-```javascript
-/** @type {import('tailwindcss').Config} */
-module.exports = {
-    darkMode: ["class"],
-    content: [
-        "./src/**/*.{js,jsx,ts,tsx}",
-        "./public/index.html"
-    ],
-    theme: {
-        extend: {
-            fontFamily: {
-                sans: ['IBM Plex Sans', 'sans-serif'],
-                display: ['Barlow Condensed', 'sans-serif'],
-                mono: ['JetBrains Mono', 'monospace'],
-            },
-            borderRadius: {
-                lg: 'var(--radius)',
-                md: 'calc(var(--radius) - 2px)',
-                sm: 'calc(var(--radius) - 4px)'
-            },
-            colors: {
-                background: 'hsl(var(--background))',
-                foreground: 'hsl(var(--foreground))',
-                card: {
-                    DEFAULT: 'hsl(var(--card))',
-                    foreground: 'hsl(var(--card-foreground))'
-                },
-                popover: {
-                    DEFAULT: 'hsl(var(--popover))',
-                    foreground: 'hsl(var(--popover-foreground))'
-                },
-                primary: {
-                    DEFAULT: 'hsl(var(--primary))',
-                    foreground: 'hsl(var(--primary-foreground))'
-                },
-                secondary: {
-                    DEFAULT: 'hsl(var(--secondary))',
-                    foreground: 'hsl(var(--secondary-foreground))'
-                },
-                muted: {
-                    DEFAULT: 'hsl(var(--muted))',
-                    foreground: 'hsl(var(--muted-foreground))'
-                },
-                accent: {
-                    DEFAULT: 'hsl(var(--accent))',
-                    foreground: 'hsl(var(--accent-foreground))'
-                },
-                destructive: {
-                    DEFAULT: 'hsl(var(--destructive))',
-                    foreground: 'hsl(var(--destructive-foreground))'
-                },
-                border: 'hsl(var(--border))',
-                input: 'hsl(var(--input))',
-                ring: 'hsl(var(--ring))',
-                chart: {
-                    '1': 'hsl(var(--chart-1))',
-                    '2': 'hsl(var(--chart-2))',
-                    '3': 'hsl(var(--chart-3))',
-                    '4': 'hsl(var(--chart-4))',
-                    '5': 'hsl(var(--chart-5))'
-                },
-                success: 'hsl(var(--success))',
-                warning: 'hsl(var(--warning))',
-                danger: 'hsl(var(--danger))',
-                info: 'hsl(var(--info))'
-            },
-            keyframes: {
-                'accordion-down': {
-                    from: { height: '0' },
-                    to: { height: 'var(--radix-accordion-content-height)' }
-                },
-                'accordion-up': {
-                    from: { height: 'var(--radix-accordion-content-height)' },
-                    to: { height: '0' }
-                },
-                'fade-in': {
-                    from: { opacity: '0', transform: 'translateY(10px)' },
-                    to: { opacity: '1', transform: 'translateY(0)' }
-                }
-            },
-            animation: {
-                'accordion-down': 'accordion-down 0.2s ease-out',
-                'accordion-up': 'accordion-up 0.2s ease-out',
-                'fade-in': 'fade-in 0.3s ease-out'
-            }
-        }
-    },
-    plugins: [require("tailwindcss-animate")],
-};
 ```
 
